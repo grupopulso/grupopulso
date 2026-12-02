@@ -42,11 +42,19 @@ export default function ContractResponsibleEditor({
 
   const [error, setError] = useState("");
 
+  const [notice, setNotice] = useState("");
+
   const [isPending, startTransition] =
     useTransition();
 
   const displayName =
     currentUserName ?? "Não definido";
+
+  const noticeBox = notice ? (
+    <p className="mt-1 max-w-sm text-xs text-amber-700">
+      {notice}
+    </p>
+  ) : null;
 
   if (!canEdit) {
     return (
@@ -58,14 +66,22 @@ export default function ContractResponsibleEditor({
 
   if (!editing) {
     return (
-      <button
-        type="button"
-        onClick={() => setEditing(true)}
-        className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-800 transition hover:text-[#15704f]"
-      >
-        {displayName}
-        <Pencil className="h-3.5 w-3.5 text-[#15704f]" />
-      </button>
+      <div>
+        <button
+          type="button"
+          onClick={() => {
+            setNotice("");
+            setEditing(true);
+          }}
+          title="Trocar responsável (a comissão vai junto, se ainda não foi paga)"
+          className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-800 transition hover:text-[#15704f]"
+        >
+          {displayName}
+          <Pencil className="h-3.5 w-3.5 text-[#15704f]" />
+        </button>
+
+        {noticeBox}
+      </div>
     );
   }
 
@@ -114,6 +130,11 @@ export default function ContractResponsibleEditor({
               return;
             }
 
+            setNotice(
+              "warning" in result && result.warning
+                ? result.warning
+                : ""
+            );
             setEditing(false);
           });
         }}

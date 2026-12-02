@@ -779,9 +779,13 @@ export async function linkRenewalContracts(
  *
  * Só admin e gestores podem reatribuir — caso alguém
  * cadastre um contrato em nome de outra pessoa por engano.
- * Só atualiza `contracts.responsible_user_id`: comissões já
- * geradas para o responsável anterior NÃO são alteradas
- * retroativamente.
+ * A comissão vai junto: enquanto nada dela foi pago (nem está
+ * em pagamento), é refeita para o novo responsável com as
+ * mesmas regras da criação do contrato (percentual do produto
+ * ou do vendedor + adicionais dele), mantendo o quanto já foi
+ * liberado pelos recebimentos. Se já houve pagamento, só o
+ * responsável muda e a comissão fica como está (ajuste manual
+ * em Comissões).
  */
 
 export async function updateContractResponsible(
@@ -818,7 +822,7 @@ export async function updateContractResponsible(
   const { data: contract, error: contractError } =
     await supabase
       .from("contracts")
-      .select("id, company_id, title, responsible_user_id")
+      .select("id, company_id, title, responsible_user_id, value, product_id")
       .eq("id", contractId)
       .maybeSingle();
 
@@ -854,11 +858,29 @@ export async function updateContractResponsible(
     };
   }
 
+  /*
+   * Mesmo responsável: só segue se a comissão ainda estiver
+   * com outra pessoa (responsável trocado antes da comissão
+   * acompanhar) — escolher de novo o mesmo nome acerta.
+   */
   if (
     contract.responsible_user_id ===
     newResponsibleUserId
   ) {
-    return { success: true };
+    const { data: current } = await adminDb
+      .from("contract_commissions")
+      .select("source_user_id")
+      .eq("contract_id", contractId)
+      .neq("status", "cancelled");
+
+    const outOfSync = (current ?? []).some(
+      (item) =>
+        item.source_user_id !== newResponsibleUserId
+    );
+
+    if (!outOfSync) {
+      return { success: true };
+    }
   }
 
   const { error: updateError } =
@@ -882,12 +904,24 @@ export async function updateContractResponsible(
     };
   }
 
+  const commissionResult =
+    await reassignContractCommissions(
+      adminDb,
+      {
+        id: contract.id,
+        companyId: contract.company_id,
+        value: Number(contract.value ?? 0),
+        productId: contract.product_id,
+      },
+      newResponsibleUserId
+    );
+
   await createAuditLog({
     module: "contracts",
     action: "update",
     entityType: "contract",
     entityId: contractId,
-    description: `Responsável do contrato ${contract.title} foi alterado para ${newResponsible.name ?? "outro usuário"}.`,
+    description: `Responsável do contrato ${contract.title} foi alterado para ${newResponsible.name ?? "outro usuário"}. ${commissionResult.summary}`,
     oldData: {
       responsible_user_id:
         contract.responsible_user_id,
@@ -902,8 +936,287 @@ export async function updateContractResponsible(
     `/contratos/${contractId}`
   );
   revalidatePath("/meu-painel");
+  revalidatePath("/comissoes");
 
-  return { success: true };
+  return {
+    success: true,
+    warning: commissionResult.warning,
+  };
+}
+
+const TV_INDOOR_PRODUCT_ID =
+  "968e4198-c946-4ea3-abf0-a8b2521b7474";
+
+const TV_INDOOR_COMMISSION_BASE_FACTOR = 0.5;
+
+/*
+ * Refaz as comissões do contrato para o novo responsável (ver
+ * updateContractResponsible). Não mexe se alguma comissão já
+ * tem pagamento ou está em pagamento.
+ */
+async function reassignContractCommissions(
+  adminDb: ReturnType<typeof createAdminClient>,
+  contract: {
+    id: string;
+    companyId: string;
+    value: number;
+    productId: string | null;
+  },
+  newUserId: string
+): Promise<{
+  summary: string;
+  warning?: string;
+}> {
+  const { data: commissions, error } =
+    await adminDb
+      .from("contract_commissions")
+      .select("*")
+      .eq("contract_id", contract.id);
+
+  if (error) {
+    return {
+      summary: "Comissão não alterada (erro ao consultar).",
+      warning:
+        "O responsável foi trocado, mas não foi possível mover a comissão. Confira em Comissões.",
+    };
+  }
+
+  const active = (commissions ?? []).filter(
+    (item) => item.status !== "cancelled"
+  );
+
+  const activeIds = active.map((item) => item.id);
+
+  const { data: payments } =
+    activeIds.length > 0
+      ? await adminDb
+          .from("contract_commission_payments")
+          .select("id")
+          .in("commission_id", activeIds)
+          .limit(1)
+      : { data: [] };
+
+  const hasPayment =
+    (payments ?? []).length > 0 ||
+    active.some(
+      (item) => Number(item.amount_paid ?? 0) > 0
+    );
+
+  if (hasPayment) {
+    return {
+      summary:
+        "Comissão mantida: já tinha pagamento gerado.",
+      warning:
+        "O responsável foi trocado, mas a comissão já tem pagamento gerado e continua com quem estava. Ajuste em Comissões se precisar.",
+    };
+  }
+
+  /*
+   * Base: a das comissões atuais (já acompanha mudança de
+   * valor); sem comissão, o valor do contrato (TV Indoor: 50%).
+   */
+  const baseAmount = roundMoney(
+    active.length > 0
+      ? Number(active[0].base_amount ?? 0)
+      : contract.value *
+          (contract.productId === TV_INDOOR_PRODUCT_ID
+            ? TV_INDOOR_COMMISSION_BASE_FACTOR
+            : 1)
+  );
+
+  // Quanto já foi liberado pelos recebimentos do cliente.
+  const reference = active.find(
+    (item) => Number(item.amount ?? 0) > 0
+  );
+
+  const releasedRatio = reference
+    ? Math.min(
+        Math.max(
+          Number(reference.amount_released ?? 0) /
+            Number(reference.amount),
+          0
+        ),
+        1
+      )
+    : 0;
+
+  /*
+   * Percentual principal: o do produto, se tiver; senão o do
+   * vendedor na empresa (sem configuração = sem comissão).
+   */
+  let principalPercentage: number | null = null;
+
+  if (contract.productId) {
+    const { data: product } = await adminDb
+      .from("products")
+      .select("commission_percentage")
+      .eq("id", contract.productId)
+      .maybeSingle();
+
+    if (
+      product &&
+      product.commission_percentage !== null
+    ) {
+      principalPercentage = Number(
+        product.commission_percentage
+      );
+    }
+  }
+
+  if (principalPercentage === null) {
+    const { data: setting } = await adminDb
+      .from("seller_settings")
+      .select("commission_percentage")
+      .eq("user_id", newUserId)
+      .eq("company_id", contract.companyId)
+      .eq("active", true)
+      .maybeSingle();
+
+    principalPercentage = Number(
+      setting?.commission_percentage ?? 0
+    );
+  }
+
+  const { data: overrideRules } = await adminDb
+    .from("seller_override_rules")
+    .select("beneficiary_user_id, percentage")
+    .eq("company_id", contract.companyId)
+    .eq("source_user_id", newUserId)
+    .eq("active", true);
+
+  const now = new Date().toISOString();
+
+  const buildRow = (
+    beneficiaryUserId: string,
+    percentage: number
+  ) => {
+    const amount = roundMoney(
+      baseAmount * (percentage / 100)
+    );
+
+    const released =
+      releasedRatio >= 1
+        ? amount
+        : roundMoney(amount * releasedRatio);
+
+    return {
+      contract_id: contract.id,
+      beneficiary_user_id: beneficiaryUserId,
+      source_user_id: newUserId,
+      percentage,
+      base_amount: baseAmount,
+      amount,
+      amount_released: released,
+      amount_paid: 0,
+      status: released > 0 ? "generated" : "pending",
+      paid_at: null,
+      created_at: now,
+      updated_at: now,
+    };
+  };
+
+  const newRows: ReturnType<typeof buildRow>[] = [];
+
+  if (
+    baseAmount > 0 &&
+    Number.isFinite(principalPercentage) &&
+    principalPercentage > 0
+  ) {
+    newRows.push(
+      buildRow(newUserId, principalPercentage)
+    );
+  }
+
+  for (const rule of baseAmount > 0
+    ? overrideRules ?? []
+    : []) {
+    const percentage = Number(rule.percentage ?? 0);
+
+    if (
+      !Number.isFinite(percentage) ||
+      percentage <= 0 ||
+      rule.beneficiary_user_id === newUserId
+    ) {
+      continue;
+    }
+
+    newRows.push(
+      buildRow(rule.beneficiary_user_id, percentage)
+    );
+  }
+
+  const filteredRows = newRows.filter(
+    (row) => row.amount > 0
+  );
+
+  if (activeIds.length > 0) {
+    const { error: deleteError } = await adminDb
+      .from("contract_commissions")
+      .delete()
+      .in("id", activeIds);
+
+    if (deleteError) {
+      return {
+        summary: "Comissão não alterada (erro ao remover a antiga).",
+        warning:
+          "O responsável foi trocado, mas não foi possível mover a comissão. Confira em Comissões.",
+      };
+    }
+  }
+
+  if (filteredRows.length > 0) {
+    const { error: insertError } = await adminDb
+      .from("contract_commissions")
+      .insert(filteredRows);
+
+    if (insertError) {
+      // Devolve as comissões como estavam.
+      if (active.length > 0) {
+        await adminDb
+          .from("contract_commissions")
+          .insert(active);
+      }
+
+      return {
+        summary: "Comissão não alterada (erro ao gravar a nova).",
+        warning:
+          "O responsável foi trocado, mas não foi possível mover a comissão. Confira em Comissões.",
+      };
+    }
+  }
+
+  const describe = (
+    rows: {
+      percentage: number | string;
+      amount: number | string;
+    }[]
+  ) =>
+    rows.length > 0
+      ? rows
+          .map(
+            (row) =>
+              `${Number(row.percentage)}% = R$ ${Number(
+                row.amount
+              ).toFixed(2)}`
+          )
+          .join(", ")
+      : "nenhuma";
+
+  return {
+    summary: `Comissão refeita para o novo responsável (antes: ${describe(
+      active
+    )}; agora: ${describe(filteredRows)}).`,
+    warning:
+      filteredRows.length === 0 && active.length > 0
+        ? "O novo responsável não tem comissão configurada nesta empresa, então este contrato ficou sem comissão."
+        : undefined,
+  };
+}
+
+function roundMoney(value: number) {
+  return (
+    Math.round((value + Number.EPSILON) * 100) / 100
+  );
 }
 
 /*
