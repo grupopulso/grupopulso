@@ -144,7 +144,12 @@ export default async function AssinaturasPage({
   const normalizedSearch =
     search.toLocaleLowerCase("pt-BR");
 
-  const filteredContracts =
+  /*
+   * Em "Todos os status" a assinatura antiga que já foi renovada
+   * fica escondida (só aparece a atual); ela continua no filtro
+   * "Renovado" e no cadastro do cliente.
+   */
+  const searchedContracts =
     allContracts.filter((contract) => {
       const client = getFirst(
         contract.client
@@ -162,12 +167,26 @@ export default async function AssinaturasPage({
           .toLocaleLowerCase("pt-BR")
           .includes(normalizedSearch);
 
-      const matchesStatus =
-        statusFilter === "all" ||
-        getContractStatus(contract) ===
-          statusFilter;
+      return matchesSearch;
+    });
 
-      return matchesSearch && matchesStatus;
+  const hiddenRenewedCount =
+    statusFilter === "all"
+      ? searchedContracts.filter(
+          (contract) =>
+            getContractStatus(contract) ===
+            "renewed"
+        ).length
+      : 0;
+
+  const filteredContracts =
+    searchedContracts.filter((contract) => {
+      const contractStatus =
+        getContractStatus(contract);
+
+      return statusFilter === "all"
+        ? contractStatus !== "renewed"
+        : contractStatus === statusFilter;
     });
 
   const totalContracts =
@@ -297,6 +316,25 @@ export default async function AssinaturasPage({
             </Link>
           )}
         </form>
+
+        {hiddenRenewedCount > 0 && (
+          <p className="mt-3 text-xs text-slate-500">
+            {hiddenRenewedCount === 1
+              ? "1 assinatura antiga já renovada não aparece aqui"
+              : `${hiddenRenewedCount} assinaturas antigas já renovadas não aparecem aqui`}{" "}
+            (só a renovação atual).{" "}
+            <Link
+              href={`/assinaturas?status=renewed${
+                search
+                  ? `&q=${encodeURIComponent(search)}`
+                  : ""
+              }`}
+              className="font-medium text-[#15704f] hover:underline"
+            >
+              Ver renovadas
+            </Link>
+          </p>
+        )}
 
         <div className="mt-5 overflow-hidden rounded-2xl border border-slate-200 bg-white">
           <div className="overflow-x-auto">
