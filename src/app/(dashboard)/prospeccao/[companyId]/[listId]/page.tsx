@@ -298,6 +298,41 @@ export default async function ProspeccaoListaPage({
                   </tr>
                 )}
               </tbody>
+
+              {sellerStats.length > 0 && (
+                <tfoot>
+                  <tr className="border-t-2 border-slate-200">
+                    <td className="pt-3 pr-4 font-semibold text-slate-900">
+                      Total
+                    </td>
+
+                    <td className="pt-3 pr-4 font-semibold text-slate-900">
+                      {sellerStats.reduce(
+                        (sum, stat) =>
+                          sum + stat.prospected,
+                        0
+                      )}
+                    </td>
+
+                    <td className="pt-3 pr-4 font-semibold text-slate-900">
+                      {sellerStats.reduce(
+                        (sum, stat) => sum + stat.sold,
+                        0
+                      )}
+                    </td>
+
+                    <td className="pt-3 pr-4 text-right text-base font-bold text-[#15704f]">
+                      {formatCurrency(
+                        sellerStats.reduce(
+                          (sum, stat) =>
+                            sum + stat.totalSold,
+                          0
+                        )
+                      )}
+                    </td>
+                  </tr>
+                </tfoot>
+              )}
             </table>
           </div>
         </div>
