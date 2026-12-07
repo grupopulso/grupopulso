@@ -6,8 +6,6 @@ import {
   requireModulePermission,
 } from "@/app/lib/permissions";
 
-import PrintLandscape from "@/app/components/print-landscape";
-
 import FichaForm from "./ficha-form";
 
 type PageProps = {
@@ -193,8 +191,6 @@ export default async function ReciboAssinaturaPage({
 
   return (
     <main className="recibo-page">
-      <PrintLandscape />
-
       <style>{RECIBO_CSS}</style>
 
       <FichaForm
@@ -233,7 +229,7 @@ const RECIBO_CSS = `
   padding: 24px;
 }
 .controls {
-  max-width: 1000px;
+  max-width: 210mm;
   margin: 0 auto 12px;
   display: flex;
   flex-wrap: wrap;
@@ -283,11 +279,12 @@ const RECIBO_CSS = `
 }
 .fld-input:focus { background: #fef9c3; }
 .box, .opt { cursor: pointer; background: transparent; color: inherit; }
+/* A4 em pé: as duas vias uma embaixo da outra na mesma folha. */
 .folha {
-  max-width: 1000px;
+  max-width: 210mm;
   margin: 0 auto;
   background: #fff;
-  padding: 16px 20px;
+  padding: 12mm;
 }
 .corte {
   text-align: center;
@@ -297,6 +294,7 @@ const RECIBO_CSS = `
   margin: 14px 0;
 }
 .via {
+  break-inside: avoid;
   border: 1.5px solid #0f172a;
   padding: 12px 14px;
   font-family: Arial, Helvetica, sans-serif;
@@ -395,7 +393,8 @@ const RECIBO_CSS = `
   .recibo-page { background: #fff; padding: 0; }
   .controls { display: none; }
   .fld-input { background: transparent; }
-  .folha { max-width: none; margin: 0; padding: 6mm; }
+  .folha { max-width: none; margin: 0; padding: 0; }
+  .corte { margin: 8mm 0; }
   .via { border-color: #000; }
 }
 `;
