@@ -1,931 +1,496 @@
-import {
-  notFound,
-} from "next/navigation";
+import { notFound } from "next/navigation";
 
-import {
-  createClient,
-} from "@/app/lib/supabase/server";
-
+import { createClient } from "@/app/lib/supabase/server";
 import {
   requireCompanyAccess,
   requireModulePermission,
 } from "@/app/lib/permissions";
 
-import PrintButton from "./print-button";
+import ContractDocument, {
+  type ContractDocumentData,
+} from "./contract-document";
 
 type PageProps = {
-  params: Promise<{
-    id: string;
-  }>;
+  params: Promise<{ id: string }>;
 };
+
+/*
+ * Termos padrão do contrato de serviço (modelo da Atthus). Saem
+ * já preenchidos e podem ser alterados na tela antes de imprimir.
+ */
+const DEFAULT_TERMS = [
+  "Os valores apresentados contemplam desconto para contratos com vigência mínima de 12 (doze) meses.",
+  "Em caso de rescisão antecipada, o CONTRATANTE perderá o benefício concedido, sendo devida a diferença entre o valor promocional e o valor de tabela.",
+  "O cancelamento do contrato acarretará multa de 10% sobre o saldo remanescente do período contratado.",
+  "É de responsabilidade do CONTRATANTE fornecer as informações e materiais necessários para a produção do anúncio.",
+  "Quando a criação do anúncio for realizada pela CONTRATADA, estarão incluídas até 03 (três) refações sem custo adicional.",
+];
+
+const MONTHS = [
+  "JANEIRO",
+  "FEVEREIRO",
+  "MARÇO",
+  "ABRIL",
+  "MAIO",
+  "JUNHO",
+  "JULHO",
+  "AGOSTO",
+  "SETEMBRO",
+  "OUTUBRO",
+  "NOVEMBRO",
+  "DEZEMBRO",
+];
 
 export default async function ContractReceiptPage({
   params,
 }: PageProps) {
-  await requireModulePermission(
-    "contracts",
-    "view"
-  );
+  await requireModulePermission("contracts", "view");
 
-  const {
-    id,
-  } = await params;
+  const { id } = await params;
 
-  const supabase =
-    await createClient();
+  const supabase = await createClient();
 
-  /*
-   * =========================
-   * CONTRATO
-   * =========================
-   */
+  const { data: contract, error } = await supabase
+    .from("contracts")
+    .select(`
+      id,
+      company_id,
+      title,
+      start_date,
+      end_date,
+      value,
+      installments,
+      responsible_user_id,
 
-  const {
-    data: contract,
-    error,
-  } =
-    await supabase
-      .from("contracts")
-      .select(`
+      client:clients (
         id,
-        company_id,
-        title,
-        start_date,
-        end_date,
-        value,
-        billing_frequency,
-        auto_renew,
-        installments,
-        first_due_date,
-        notes,
+        name,
+        cpf_cnpj,
+        phone,
+        whatsapp
+      ),
 
-        client:clients (
-          id,
-          name,
-          cpf_cnpj,
-          email,
-          phone
-        ),
+      company:companies (
+        id,
+        name,
+        legal_name,
+        cnpj,
+        color,
+        logo_url
+      ),
 
-        company:companies (
-          id,
-          name,
-          legal_name,
-          cnpj
-        ),
+      product:products (
+        id,
+        name,
+        description
+      ),
 
-        product:products (
-          id,
-          name
-        ),
-
-        payment_method:payment_methods (
-          id,
-          name
-        )
-      `)
-      .eq(
-        "id",
-        id
+      payment_method:payment_methods (
+        id,
+        name
       )
-      .maybeSingle();
+    `)
+    .eq("id", id)
+    .maybeSingle();
 
-  if (
-    error ||
-    !contract
-  ) {
+  if (error || !contract) {
     if (error) {
-      console.error(
-        "Erro ao buscar contrato:",
-        error
-      );
+      console.error("Erro ao buscar contrato:", error);
     }
 
     notFound();
   }
 
   /*
-   * Escopo de empresa: o recibo expõe dados do contrato e do
-   * cliente, então exige vínculo com a empresa do contrato
-   * (admin sempre passa).
+   * O documento expõe dados do contrato e do cliente: exige
+   * vínculo com a empresa do contrato (admin sempre passa).
    */
-  await requireCompanyAccess(
-    contract.company_id
-  );
+  await requireCompanyAccess(contract.company_id);
 
-  /*
-   * =========================
-   * PARCELAS
-   * =========================
-   */
-
-  const {
-    data: installments,
-    error:
-      installmentsError,
-  } =
-    await supabase
-      .from(
-        "contract_installments"
-      )
+  const [
+    { data: installments },
+    { data: contractTvs },
+    { data: responsible },
+  ] = await Promise.all([
+    supabase
+      .from("contract_installments")
+      .select("installment_number, amount")
+      .eq("contract_id", id)
+      .order("installment_number", { ascending: true }),
+    supabase
+      .from("contract_tvs")
       .select(`
-        id,
-        installment_number,
-        due_date,
-        amount
-      `)
-      .eq(
-        "contract_id",
-        id
-      )
-      .order(
-        "installment_number",
-        {
-          ascending: true,
-        }
-      );
-
-  if (
-    installmentsError
-  ) {
-    console.error(
-      "Erro ao buscar parcelas:",
-      installmentsError
-    );
-  }
-
-  /*
-   * =========================
-   * TVs / TELÕES
-   * =========================
-   */
-
-  const {
-    data: contractTvs,
-    error:
-      contractTvsError,
-  } =
-    await supabase
-      .from(
-        "contract_tvs"
-      )
-      .select(`
-        id,
-        tv_id,
-
         tv:pottencializa_tvs (
-          id,
           name,
           location
         )
       `)
-      .eq(
-        "contract_id",
-        id
-      );
+      .eq("contract_id", id),
+    contract.responsible_user_id
+      ? supabase
+          .from("user_profiles")
+          .select("name")
+          .eq("id", contract.responsible_user_id)
+          .maybeSingle()
+      : Promise.resolve({ data: null }),
+  ]);
 
-  if (
-    contractTvsError
-  ) {
-    console.error(
-      "Erro ao buscar TVs do contrato:",
-      contractTvsError
+  const client = getFirst(contract.client);
+  const company = getFirst(contract.company);
+  const product = getFirst(contract.product);
+  const paymentMethod = getFirst(contract.payment_method);
+
+  const tvs = (contractTvs ?? [])
+    .map((item) => getFirst(item.tv))
+    .filter((tv): tv is NonNullable<typeof tv> =>
+      Boolean(tv)
     );
-  }
 
   /*
-   * =========================
-   * RELACIONAMENTOS
-   * =========================
+   * Parcela: o documento mostra o valor de cada parcela, não o
+   * total (pedido da Atthus — o total "assusta").
    */
-
-  const client =
-    getFirst(
-      contract.client
-    );
-
-  const company =
-    getFirst(
-      contract.company
-    );
-
-  const product =
-    getFirst(
-      contract.product
-    );
-
-  const paymentMethod =
-    getFirst(
-      contract.payment_method
-    );
-
-  const linkedTvs =
-    (
-      contractTvs ??
-      []
-    )
-      .map(
-        (item) =>
-          getFirst(
-            item.tv
-          )
-      )
-      .filter(
-        (
-          tv
-        ): tv is NonNullable<
-          typeof tv
-        > =>
-          Boolean(tv)
-      );
-
-  /*
-   * =========================
-   * VALORES
-   * =========================
-   */
-
-  const contractValue =
-    Number(
-      contract.value
-    );
-
   const installmentCount =
-    contract.installments ??
-    installments?.length ??
+    contract.installments ||
+    installments?.length ||
     1;
 
-  return (
-  <main className="min-h-screen bg-slate-100 p-8 print:min-h-0 print:w-full print:bg-white print:p-0">
-  <div className="mx-auto max-w-4xl print:m-0 print:w-full print:max-w-none">
-
-    <article className="rounded-2xl bg-white p-10 shadow-sm print:m-0 print:w-full print:max-w-none print:rounded-none print:p-0 print:shadow-none">
-
-          {/* CABEÇALHO */}
-
-          <header className="border-b border-slate-200 pb-6">
-            <div className="flex items-start justify-between gap-8">
-              <div>
-                <p className="text-sm font-semibold uppercase tracking-[0.18em] text-[#15704f]">
-                  Contrato / Recibo
-                </p>
-
-                <h1 className="mt-2 text-3xl font-semibold text-slate-900">
-                  {company?.name ??
-                    "Grupo Pulso"}
-                </h1>
-
-                {company?.legal_name && (
-                  <p className="mt-1 text-sm text-slate-500">
-                    {
-                      company.legal_name
-                    }
-                  </p>
-                )}
-
-                {company?.cnpj && (
-                  <p className="mt-1 text-sm text-slate-500">
-                    CNPJ:{" "}
-                    {
-                      company.cnpj
-                    }
-                  </p>
-                )}
-              </div>
-
-              <div className="text-right">
-                <p className="text-xs uppercase tracking-wide text-slate-400">
-                  Contrato
-                </p>
-
-                <p className="mt-1 font-mono text-sm font-semibold text-slate-700">
-                  {contract.id
-                    .slice(
-                      0,
-                      8
-                    )
-                    .toUpperCase()}
-                </p>
-              </div>
-            </div>
-          </header>
-
-          {/* CLIENTE */}
-
-          <section className="mt-8 print:break-inside-avoid">
-            <h2 className="text-lg font-semibold text-slate-900">
-              Cliente
-            </h2>
-
-            <div className="mt-4 grid grid-cols-2 gap-x-8 gap-y-4">
-              <Info
-                label="Nome"
-                value={
-                  client?.name ??
-                  "—"
-                }
-              />
-
-              <Info
-                label="CPF / CNPJ"
-                value={
-                  client?.cpf_cnpj ??
-                  "—"
-                }
-              />
-
-              <Info
-                label="E-mail"
-                value={
-                  client?.email ??
-                  "—"
-                }
-              />
-
-              <Info
-                label="Telefone"
-                value={
-                  client?.phone ??
-                  "—"
-                }
-              />
-            </div>
-          </section>
-
-          {/* OBJETO */}
-
-          <section className="mt-8 border-t border-slate-100 pt-8 print:break-inside-avoid">
-            <h2 className="text-lg font-semibold text-slate-900">
-              Objeto do contrato
-            </h2>
-
-            <div className="mt-4 grid grid-cols-2 gap-x-8 gap-y-4">
-              <Info
-                label="Título"
-                value={
-                  contract.title
-                }
-              />
-
-              <Info
-                label="Produto / Serviço"
-                value={
-                  product?.name ??
-                  "—"
-                }
-              />
-
-              <Info
-                label="Valor total"
-                value={formatCurrency(
-                  contractValue
-                )}
-              />
-
-              <Info
-                label="Periodicidade"
-                value={getBillingLabel(
-                  contract.billing_frequency
-                )}
-              />
-            </div>
-          </section>
-
-          {/* TVs / TELÕES */}
-
-          {linkedTvs.length > 0 && (
-            <section className="mt-8 border-t border-slate-100 pt-8">
-              <div className="flex items-center justify-between gap-4">
-                <div>
-                  <h2 className="text-lg font-semibold text-slate-900">
-                    Pontos de exibição
-                  </h2>
-
-                  <p className="mt-1 text-sm text-slate-500">
-                    TVs / telões vinculados a este contrato.
-                  </p>
-                </div>
-
-                <p className="text-sm font-semibold text-[#15704f]">
-                  {
-                    linkedTvs.length
-                  }{" "}
-                  {linkedTvs.length ===
-                  1
-                    ? "ponto"
-                    : "pontos"}
-                </p>
-              </div>
-
-              <div className="mt-5 overflow-hidden rounded-xl border border-slate-200">
-                <table className="w-full text-left">
-                  <thead className="bg-slate-50">
-                    <tr>
-                      <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-slate-500">
-                        TV / Ponto
-                      </th>
-
-                      <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-slate-500">
-                        Localização
-                      </th>
-                    </tr>
-                  </thead>
-
-                  <tbody className="divide-y divide-slate-100">
-                    {linkedTvs.map(
-                      (tv) => (
-                        <tr
-                          key={
-                            tv.id
-                          }
-                          className="print:break-inside-avoid"
-                        >
-                          <td className="px-4 py-3 text-sm font-medium text-slate-800">
-                            {
-                              tv.name
-                            }
-                          </td>
-
-                          <td className="px-4 py-3 text-sm text-slate-600">
-                            {tv.location ||
-                              "Não informada"}
-                          </td>
-                        </tr>
-                      )
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-          )}
-
-          {/* VIGÊNCIA */}
-
-          <section className="mt-8 border-t border-slate-100 pt-8 print:break-inside-avoid">
-            <h2 className="text-lg font-semibold text-slate-900">
-              Vigência
-            </h2>
-
-            <div className="mt-4 grid grid-cols-3 gap-6">
-              <Info
-                label="Início"
-                value={formatDate(
-                  contract.start_date
-                )}
-              />
-
-              <Info
-                label="Término"
-                value={
-                  contract.end_date
-                    ? formatDate(
-                        contract.end_date
-                      )
-                    : "Sem término"
-                }
-              />
-
-              <Info
-                label="Renovação automática"
-                value={
-                  contract.auto_renew
-                    ? "Sim"
-                    : "Não"
-                }
-              />
-            </div>
-          </section>
-
-          {/* PAGAMENTO */}
-
-          <section className="mt-8 border-t border-slate-100 pt-8">
-            <h2 className="text-lg font-semibold text-slate-900">
-              Condições de pagamento
-            </h2>
-
-            <div className="mt-4 grid grid-cols-3 gap-6 print:break-inside-avoid">
-              <Info
-                label="Forma de pagamento"
-                value={
-                  paymentMethod?.name ??
-                  "—"
-                }
-              />
-
-              <Info
-                label="Parcelas"
-                value={`${installmentCount}x`}
-              />
-
-              <Info
-                label="1º vencimento"
-                value={
-                  contract.first_due_date
-                    ? formatDate(
-                        contract.first_due_date
-                      )
-                    : "—"
-                }
-              />
-            </div>
-
-            {!!installments?.length && (
-              <div className="mt-6 overflow-hidden rounded-xl border border-slate-200">
-                <table className="w-full text-left">
-                  <thead className="bg-slate-50">
-                    <tr>
-                      <th className="px-4 py-3 text-xs font-semibold uppercase text-slate-500">
-                        Parcela
-                      </th>
-
-                      <th className="px-4 py-3 text-xs font-semibold uppercase text-slate-500">
-                        Vencimento
-                      </th>
-
-                      <th className="px-4 py-3 text-right text-xs font-semibold uppercase text-slate-500">
-                        Valor
-                      </th>
-                    </tr>
-                  </thead>
-
-                  <tbody className="divide-y divide-slate-100">
-                    {installments.map(
-                      (
-                        installment
-                      ) => (
-                        <tr
-                          key={
-                            installment.id
-                          }
-                          className="print:break-inside-avoid"
-                        >
-                          <td className="px-4 py-3 text-sm text-slate-700">
-                            {
-                              installment.installment_number
-                            }
-                            /
-                            {
-                              installmentCount
-                            }
-                          </td>
-
-                          <td className="px-4 py-3 text-sm text-slate-700">
-                            {formatDate(
-                              installment.due_date
-                            )}
-                          </td>
-
-                          <td className="px-4 py-3 text-right text-sm font-semibold text-slate-900">
-                            {formatCurrency(
-                              Number(
-                                installment.amount
-                              )
-                            )}
-                          </td>
-                        </tr>
-                      )
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </section>
-
-          {/* OBSERVAÇÕES */}
-
-          {contract.notes && (
-            <section className="mt-8 border-t border-slate-100 pt-8 print:break-inside-avoid">
-              <h2 className="text-lg font-semibold text-slate-900">
-                Observações
-              </h2>
-
-              <p className="mt-3 whitespace-pre-wrap text-sm leading-6 text-slate-600">
-                {
-                  contract.notes
-                }
-              </p>
-            </section>
-          )}
-
-          {/* RESUMO FINANCEIRO */}
-
-          <section className="mt-8 rounded-xl bg-slate-50 p-5 print:break-inside-avoid">
-            <div className="flex items-center justify-between gap-8">
-              <div>
-                <p className="text-xs font-medium uppercase tracking-wide text-slate-400">
-                  Valor total contratado
-                </p>
-
-                <p className="mt-1 text-2xl font-semibold text-slate-900">
-                  {formatCurrency(
-                    contractValue
-                  )}
-                </p>
-              </div>
-
-              <div className="text-right">
-                <p className="text-xs font-medium uppercase tracking-wide text-slate-400">
-                  Condição
-                </p>
-
-                <p className="mt-1 text-sm font-semibold text-slate-800">
-                  {installmentCount}x
-                  {" • "}
-                  {paymentMethod?.name ??
-                    "Não informada"}
-                </p>
-              </div>
-            </div>
-          </section>
-
-          {/* ASSINATURAS */}
-
-         <section
-  id="contract-signatures"
-  className="mt-10 grid grid-cols-2 gap-16 pt-6 print:mt-4 print:break-inside-avoid print:pt-3"
->
-            <div className="border-t border-slate-400 pt-3 text-center">
-              <p className="text-sm font-medium text-slate-700">
-                {
-                  company?.name ??
-                  "Empresa"
-                }
-              </p>
-
-              {company?.cnpj && (
-                <p className="mt-1 text-xs text-slate-400">
-                  CNPJ{" "}
-                  {
-                    company.cnpj
-                  }
-                </p>
-              )}
-            </div>
-
-            <div className="border-t border-slate-400 pt-3 text-center">
-              <p className="text-sm font-medium text-slate-700">
-                {
-                  client?.name ??
-                  "Cliente"
-                }
-              </p>
-
-              {client?.cpf_cnpj && (
-                <p className="mt-1 text-xs text-slate-400">
-                  CPF/CNPJ{" "}
-                  {
-                    client.cpf_cnpj
-                  }
-                </p>
-              )}
-            </div>
-          </section>
-
-          <footer className="mt-10 border-t border-slate-100 pt-4 text-center text-xs text-slate-400">
-            Documento gerado pelo Sistema Grupo Pulso.
-          </footer>
-        </article>
-
-        <PrintButton />
-      </div>
-
-      <style
-  dangerouslySetInnerHTML={{
-    __html: `
-      @media print {
-  @page {
-    size: A4 portrait;
-    margin: 3mm;
-  }
-
-  html,
-  body {
-    margin: 0 !important;
-    padding: 0 !important;
-    width: 100% !important;
-    min-width: 0 !important;
-    max-width: none !important;
-  }
-
-  body {
-    background: white !important;
-  }
-
-  main {
-    margin: 0 !important;
-    padding: 0 !important;
-    width: 100% !important;
-    max-width: none !important;
-  }
-
-  main > div {
-    margin: 0 !important;
-    padding: 0 !important;
-    width: 100% !important;
-    max-width: none !important;
-  }
-
-  article {
-    box-sizing: border-box !important;
-
-    width: 100% !important;
-    max-width: none !important;
-
-    margin: 0 !important;
-
-    /*
-     * Só uma pequena margem interna.
-     */
-    padding: 6mm 5mm !important;
-
-    border-radius: 0 !important;
-    box-shadow: none !important;
-
-    /*
-     * O texto estava pequeno demais.
-     */
-    font-size: 11px !important;
-  }
-
-  article h1 {
-    font-size: 22px !important;
-  }
-
-  article h2 {
-    font-size: 15px !important;
-  }
-
-  article p {
-    line-height: 1.3 !important;
-  }
-
-  article table {
-    width: 100% !important;
-  }
-
-  article table th {
-    padding: 6px 10px !important;
-    font-size: 9px !important;
-  }
-
-  article table td {
-    padding: 6px 10px !important;
-    font-size: 10px !important;
-  }
-
-  article tr {
-  break-inside: avoid !important;
-  page-break-inside: avoid !important;
-}
-
-#contract-signatures {
-  break-inside: avoid !important;
-  page-break-inside: avoid !important;
-}
-
-  article section {
-    margin-top: 14px !important;
-    padding-top: 14px !important;
-  }
-
-  article tr {
-    break-inside: avoid !important;
-    page-break-inside: avoid !important;
-  }
-}
-    `,
-  }}
-/>
-    </main>
+  const amounts = (installments ?? []).map((item) =>
+    Number(item.amount)
   );
-}
 
+  const installmentAmount =
+    amounts[0] ??
+    roundMoney(Number(contract.value) / installmentCount);
 
+  const sameAmount = amounts.every(
+    (amount) => amount === installmentAmount
+  );
 
-/*
- * =========================
- * COMPONENTES
- * =========================
- */
+  const months = contract.end_date
+    ? monthsBetween(contract.start_date, contract.end_date)
+    : null;
 
-function Info({
-  label,
-  value,
-}: {
-  label: string;
-  value: string;
-}) {
+  /*
+   * Texto das observações, no formato do modelo.
+   */
+  const parcelText =
+    installmentCount === 1
+      ? `mediante o pagamento de 1 (uma) parcela no valor de ${formatMoneyWithWords(
+          installmentAmount
+        )}`
+      : `mediante o pagamento de ${installmentCount} (${numberToWords(
+          installmentCount,
+          "feminine"
+        )}) parcelas mensais e consecutivas ${
+          sameAmount
+            ? `no valor de ${formatMoneyWithWords(
+                installmentAmount
+              )} cada`
+            : `conforme o carnê de cobrança, a primeira no valor de ${formatMoneyWithWords(
+                installmentAmount
+              )}`
+        }`;
+
+  const observation = `O presente contrato terá vigência ${
+    months
+      ? `de ${months} (${numberToWords(months, "masculine")}) ${
+          months === 1 ? "mês" : "meses"
+        }`
+      : "por prazo indeterminado"
+  }, com início na data de sua assinatura, ${parcelText}${
+    paymentMethod?.name
+      ? `, por meio de ${paymentMethod.name.toLowerCase()}`
+      : ""
+  }.`;
+
+  const serviceLines = [
+    product?.description?.trim() ||
+      product?.name ||
+      contract.title,
+  ];
+
+  if (tvs.length > 0) {
+    serviceLines.push(
+      `Pontos de exibição: ${tvs
+        .map((tv) =>
+          tv.location ? `${tv.name} (${tv.location})` : tv.name
+        )
+        .join(", ")}`
+    );
+  }
+
+  const [startYear, startMonth] = contract.start_date
+    .split("-")
+    .map(Number);
+
+  const data: ContractDocumentData = {
+    companyName: company?.name ?? "Grupo Pulso",
+    companyLegalName:
+      company?.legal_name || company?.name || "",
+    companyCnpj: company?.cnpj ?? "",
+    logoUrl: company?.logo_url ?? null,
+    accentColor: company?.color || "#15704f",
+    monthLabel: `${MONTHS[startMonth - 1] ?? ""} | ${startYear}`,
+    clientName: client?.name ?? "",
+    clientDocument: client?.cpf_cnpj ?? "",
+    clientPhone: client?.phone || client?.whatsapp || "",
+    service: serviceLines.join("\n"),
+    period: `${formatDate(contract.start_date)}${
+      contract.end_date
+        ? ` a ${formatDate(contract.end_date)}`
+        : ""
+    } · ${installmentCount}x de ${formatMoney(
+      installmentAmount
+    )}${paymentMethod?.name ? ` · ${paymentMethod.name}` : ""}`,
+    terms: DEFAULT_TERMS,
+    observation,
+    sellerName: responsible?.name ?? "",
+  };
+
   return (
-    <div>
-      <p className="text-xs font-medium uppercase tracking-wide text-slate-400">
-        {label}
-      </p>
-
-      <p className="mt-1 text-sm font-medium text-slate-800">
-        {value}
-      </p>
-    </div>
+    <ContractDocument
+      contractId={contract.id}
+      data={data}
+    />
   );
 }
 
 /*
- * =========================
- * HELPERS
- * =========================
+ * =====================================================
+ * UTILITÁRIOS
+ * =====================================================
  */
 
 function getFirst<T>(
-  value:
-    | T
-    | T[]
-    | null
-    | undefined
+  value: T | T[] | null | undefined
 ): T | null {
-  if (!value) {
-    return null;
-  }
+  if (!value) return null;
 
-  return Array.isArray(
-    value
-  )
-    ? value[0] ??
-        null
-    : value;
+  return Array.isArray(value) ? value[0] ?? null : value;
 }
 
-function formatDate(
-  date: string | null
-) {
-  if (!date) {
-    return "—";
-  }
-
-  const parsed = new Date(
-    `${date}T12:00:00`
-  );
-
-  if (
-    Number.isNaN(
-      parsed.getTime()
-    )
-  ) {
-    return "—";
-  }
-
-  return new Intl.DateTimeFormat(
-    "pt-BR"
-  ).format(parsed);
+function roundMoney(value: number) {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
-function formatCurrency(
-  value: number
-) {
-  return new Intl.NumberFormat(
-    "pt-BR",
-    {
-      style:
-        "currency",
+function formatDate(value: string) {
+  const [y, m, d] = value.split("-");
 
-      currency:
-        "BRL",
-    }
-  ).format(
-    value
-  );
+  return `${d}/${m}/${y}`;
 }
 
-function getBillingLabel(
-  frequency:
-    | string
-    | null
+function formatMoney(value: number) {
+  return new Intl.NumberFormat("pt-BR", {
+    style: "currency",
+    currency: "BRL",
+  }).format(value);
+}
+
+/*
+ * Meses inteiros entre as datas (01/11/2026 → 01/11/2027 = 12;
+ * 01/11/2026 → 31/10/2027 também = 12).
+ */
+function monthsBetween(start: string, end: string) {
+  const [sy, sm, sd] = start.split("-").map(Number);
+  const [ey, em, ed] = end.split("-").map(Number);
+
+  let months = (ey - sy) * 12 + (em - sm);
+
+  if (ed - sd >= 15) {
+    months += 1;
+  } else if (ed - sd <= -15) {
+    months -= 1;
+  }
+
+  return Math.max(months, 1);
+}
+
+/*
+ * "R$ 1.198,00 (mil cento e noventa e oito reais)".
+ */
+function formatMoneyWithWords(value: number) {
+  const cents = Math.round(value * 100);
+  const reais = Math.floor(cents / 100);
+  const centavos = cents % 100;
+
+  const parts: string[] = [];
+
+  if (reais > 0) {
+    parts.push(
+      `${numberToWords(reais, "masculine")}${
+        reais % 1000000 === 0 ? " de" : ""
+      } ${reais === 1 ? "real" : "reais"}`
+    );
+  }
+
+  if (centavos > 0) {
+    parts.push(
+      `${numberToWords(centavos, "masculine")} ${
+        centavos === 1 ? "centavo" : "centavos"
+      }`
+    );
+  }
+
+  return `${formatMoney(value)} (${
+    parts.join(" e ") || "zero reais"
+  })`;
+}
+
+const UNITS_M = [
+  "zero",
+  "um",
+  "dois",
+  "três",
+  "quatro",
+  "cinco",
+  "seis",
+  "sete",
+  "oito",
+  "nove",
+];
+
+const UNITS_F = [
+  "zero",
+  "uma",
+  "duas",
+  "três",
+  "quatro",
+  "cinco",
+  "seis",
+  "sete",
+  "oito",
+  "nove",
+];
+
+const TEENS = [
+  "dez",
+  "onze",
+  "doze",
+  "treze",
+  "quatorze",
+  "quinze",
+  "dezesseis",
+  "dezessete",
+  "dezoito",
+  "dezenove",
+];
+
+const TENS = [
+  "",
+  "",
+  "vinte",
+  "trinta",
+  "quarenta",
+  "cinquenta",
+  "sessenta",
+  "setenta",
+  "oitenta",
+  "noventa",
+];
+
+const HUNDREDS_M = [
+  "",
+  "cento",
+  "duzentos",
+  "trezentos",
+  "quatrocentos",
+  "quinhentos",
+  "seiscentos",
+  "setecentos",
+  "oitocentos",
+  "novecentos",
+];
+
+const HUNDREDS_F = [
+  "",
+  "cento",
+  "duzentas",
+  "trezentas",
+  "quatrocentas",
+  "quinhentas",
+  "seiscentas",
+  "setecentas",
+  "oitocentas",
+  "novecentas",
+];
+
+function belowThousand(
+  value: number,
+  gender: "masculine" | "feminine"
 ) {
-  const labels: Record<
-    string,
-    string
-  > = {
-    one_time:
-      "Único",
+  if (value === 0) return "";
+  if (value === 100) return "cem";
 
-    monthly:
-      "Mensal",
+  const units = gender === "feminine" ? UNITS_F : UNITS_M;
+  const hundreds =
+    gender === "feminine" ? HUNDREDS_F : HUNDREDS_M;
 
-    quarterly:
-      "Trimestral",
+  const h = Math.floor(value / 100);
+  const rest = value % 100;
 
-    semiannual:
-      "Semestral",
+  const words: string[] = [];
 
-    annual:
-      "Anual",
+  if (h > 0) words.push(hundreds[h]);
 
-    custom:
-      "Personalizado",
-  };
+  if (rest >= 20) {
+    const t = Math.floor(rest / 10);
+    const u = rest % 10;
 
-  return frequency
-    ? labels[
-        frequency
-      ] ??
-        frequency
-    : "—";
+    words.push(u ? `${TENS[t]} e ${units[u]}` : TENS[t]);
+  } else if (rest >= 10) {
+    words.push(TEENS[rest - 10]);
+  } else if (rest > 0) {
+    words.push(units[rest]);
+  }
+
+  return words.join(" e ");
+}
+
+function numberToWords(
+  value: number,
+  gender: "masculine" | "feminine"
+): string {
+  const n = Math.floor(Math.abs(value));
+
+  if (n === 0) return "zero";
+
+  const millions = Math.floor(n / 1000000);
+  const thousands = Math.floor((n % 1000000) / 1000);
+  const rest = n % 1000;
+
+  const groups: string[] = [];
+
+  if (millions > 0) {
+    groups.push(
+      millions === 1
+        ? "um milhão"
+        : `${belowThousand(millions, "masculine")} milhões`
+    );
+  }
+
+  if (thousands > 0) {
+    groups.push(
+      thousands === 1
+        ? "mil"
+        : `${belowThousand(thousands, gender)} mil`
+    );
+  }
+
+  if (rest > 0) {
+    groups.push(belowThousand(rest, gender));
+  }
+
+  if (groups.length === 1) return groups[0];
+
+  /*
+   * "e" antes do último grupo quando ele é < 100 ou centena
+   * redonda (mil e duzentos; mil cento e noventa e oito).
+   */
+  const last = groups.pop()!;
+
+  const joinWithE =
+    rest > 0 && (rest < 100 || rest % 100 === 0);
+
+  return `${groups.join(" ")}${joinWithE ? " e " : " "}${last}`;
 }
