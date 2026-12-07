@@ -10,6 +10,8 @@ import {
   RotateCcw,
 } from "lucide-react";
 
+import { setFichaPrinted } from "@/app/(dashboard)/assinaturas/actions";
+
 export type FichaInitial = {
   isRenewal: boolean;
   start: string;
@@ -224,7 +226,8 @@ export default function FichaForm({
       <div className="controls">
         <p className="hint">
           Os campos podem ser alterados antes de imprimir — nada é
-          salvo aqui. Forma de pagamento, condição e observação
+          salvo aqui (ao imprimir, a assinatura fica marcada como
+          &quot;Impressa&quot; na lista). Forma de pagamento, condição e observação
           ficam em branco pra preencher na visita. Com a ficha
           preenchida, use <strong>Registrar renovação</strong> pra
           passar os dados pro contrato.
@@ -250,7 +253,19 @@ export default function FichaForm({
 
           <button
             type="button"
-            onClick={() => window.print()}
+            onClick={async () => {
+              // Marca "Impressa" na lista de assinaturas.
+              try {
+                await setFichaPrinted(contractId, true);
+              } catch (err) {
+                console.error(
+                  "Erro ao marcar ficha como impressa:",
+                  err
+                );
+              }
+
+              window.print();
+            }}
             className="btn-primary"
           >
             <Printer className="h-4 w-4" />

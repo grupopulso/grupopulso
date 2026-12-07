@@ -12,7 +12,27 @@ import {
   getContractStatus,
 } from "@/app/lib/contract-status";
 
+import { createAdminClient } from "@/app/lib/supabase/admin";
+
 import RenewContractButton from "../contratos/[id]/renew-contract-button";
+
+import { FICHA_PRINT_ENTITY } from "@/app/lib/ficha-print";
+import PrintedToggle from "./printed-toggle";
+
+const MONTH_OPTIONS = [
+  "Janeiro",
+  "Fevereiro",
+  "Março",
+  "Abril",
+  "Maio",
+  "Junho",
+  "Julho",
+  "Agosto",
+  "Setembro",
+  "Outubro",
+  "Novembro",
+  "Dezembro",
+];
 
 const PAGE_SIZE = 20;
 
@@ -37,6 +57,8 @@ type PageProps = {
     page?: string;
     status?: string;
     q?: string;
+    mes?: string;
+    impressa?: string;
   }>;
 };
 
@@ -50,6 +72,8 @@ export default async function AssinaturasPage({
     page: pageParam,
     status: statusParam,
     q: qParam,
+    mes: monthParam,
+    impressa: printedParam,
   } = await searchParams;
 
   const supabase =
@@ -64,6 +88,65 @@ export default async function AssinaturasPage({
 
   const search =
     (qParam ?? "").trim();
+
+  // Mês do vencimento (1–12), de qualquer ano.
+  const monthFilter = (() => {
+    const value = Number(monthParam);
+
+    return Number.isInteger(value) &&
+      value >= 1 &&
+      value <= 12
+      ? value
+      : null;
+  })();
+
+  const printedFilter =
+    printedParam === "sim" || printedParam === "nao"
+      ? printedParam
+      : null;
+
+  const hasFilters = Boolean(
+    search ||
+      statusFilter !== "all" ||
+      monthFilter ||
+      printedFilter
+  );
+
+  /*
+   * Fichas de renovação já impressas: último registro de cada
+   * contrato no histórico (ver assinaturas/actions.ts).
+   */
+  const { data: printLogs } = await fetchAllRows(
+    (from, to) =>
+      createAdminClient()
+        .from("audit_logs")
+        .select("entity_id, new_data, created_at")
+        .eq("entity_type", FICHA_PRINT_ENTITY)
+        .order("created_at", { ascending: false })
+        .order("id")
+        .range(from, to)
+  );
+
+  const printedAtByContract = new Map<string, string | null>();
+
+  for (const log of printLogs ?? []) {
+    if (
+      !log.entity_id ||
+      printedAtByContract.has(log.entity_id)
+    ) {
+      continue;
+    }
+
+    const printed = Boolean(
+      (log.new_data as { printed?: boolean } | null)
+        ?.printed
+    );
+
+    printedAtByContract.set(
+      log.entity_id,
+      printed ? log.created_at : null
+    );
+  }
 
   /*
    * Escopo fixo no O Estafeta — assinaturas não
@@ -167,7 +250,30 @@ export default async function AssinaturasPage({
           .toLocaleLowerCase("pt-BR")
           .includes(normalizedSearch);
 
-      return matchesSearch;
+      if (!matchesSearch) {
+        return false;
+      }
+
+      if (
+        monthFilter &&
+        Number(
+          (contract.end_date ?? "").slice(5, 7)
+        ) !== monthFilter
+      ) {
+        return false;
+      }
+
+      if (printedFilter) {
+        const printed = Boolean(
+          printedAtByContract.get(contract.id)
+        );
+
+        if (printed !== (printedFilter === "sim")) {
+          return false;
+        }
+      }
+
+      return true;
     });
 
   const hiddenRenewedCount =
@@ -231,6 +337,14 @@ export default async function AssinaturasPage({
 
     if (search) {
       params.set("q", search);
+    }
+
+    if (monthFilter) {
+      params.set("mes", String(monthFilter));
+    }
+
+    if (printedFilter) {
+      params.set("impressa", printedFilter);
     }
 
     if (targetPage > 1) {
@@ -300,6 +414,32 @@ export default async function AssinaturasPage({
             )}
           </select>
 
+          <select
+            name="mes"
+            defaultValue={monthFilter ? String(monthFilter) : ""}
+            aria-label="Mês do vencimento"
+            className="h-11 rounded-xl border border-slate-200 px-4 text-sm text-slate-700 outline-none focus:border-[#15704f]"
+          >
+            <option value="">Todos os meses</option>
+
+            {MONTH_OPTIONS.map((label, index) => (
+              <option key={label} value={index + 1}>
+                Vence em {label.toLowerCase()}
+              </option>
+            ))}
+          </select>
+
+          <select
+            name="impressa"
+            defaultValue={printedFilter ?? ""}
+            aria-label="Ficha impressa"
+            className="h-11 rounded-xl border border-slate-200 px-4 text-sm text-slate-700 outline-none focus:border-[#15704f]"
+          >
+            <option value="">Impressa ou não</option>
+            <option value="nao">Ficha não impressa</option>
+            <option value="sim">Ficha já impressa</option>
+          </select>
+
           <button
             type="submit"
             className="h-11 rounded-xl bg-slate-900 px-5 text-sm font-semibold text-white transition hover:bg-slate-700"
@@ -307,7 +447,7 @@ export default async function AssinaturasPage({
             Filtrar
           </button>
 
-          {(search || statusFilter !== "all") && (
+          {hasFilters && (
             <Link
               href="/assinaturas"
               className="text-sm font-medium text-slate-500 hover:text-slate-900 sm:px-2"
@@ -378,10 +518,19 @@ export default async function AssinaturasPage({
                       contract
                     );
 
+                  const printedAt =
+                    printedAtByContract.get(
+                      contract.id
+                    ) ?? null;
+
                   return (
                     <tr
                       key={contract.id}
-                      className="transition hover:bg-slate-50"
+                      className={`transition ${
+                        printedAt
+                          ? "bg-sky-50/70 hover:bg-sky-50"
+                          : "hover:bg-slate-50"
+                      }`}
                     >
                       <td className="px-5 py-4">
                         {client ? (
@@ -471,6 +620,11 @@ export default async function AssinaturasPage({
                           >
                             Recibo
                           </Link>
+
+                          <PrintedToggle
+                            contractId={contract.id}
+                            printedAt={printedAt}
+                          />
                         </div>
                       </td>
                     </tr>
@@ -484,7 +638,7 @@ export default async function AssinaturasPage({
                       className="px-5 py-12 text-center text-sm text-slate-400"
                     >
                       {totalContracts === 0 &&
-                      (search || statusFilter !== "all")
+                      hasFilters
                         ? "Nenhuma assinatura encontrada para esse filtro."
                         : "Nenhuma assinatura cadastrada."}
                     </td>
