@@ -9,22 +9,11 @@ import {
 import ContractDocument, {
   type ContractDocumentData,
 } from "./contract-document";
+import { getContractTemplate } from "./contract-templates";
 
 type PageProps = {
   params: Promise<{ id: string }>;
 };
-
-/*
- * Termos padrão do contrato de serviço (modelo da Atthus). Saem
- * já preenchidos e podem ser alterados na tela antes de imprimir.
- */
-const DEFAULT_TERMS = [
-  "Os valores apresentados contemplam desconto para contratos com vigência mínima de 12 (doze) meses.",
-  "Em caso de rescisão antecipada, o CONTRATANTE perderá o benefício concedido, sendo devida a diferença entre o valor promocional e o valor de tabela.",
-  "O cancelamento do contrato acarretará multa de 10% sobre o saldo remanescente do período contratado.",
-  "É de responsabilidade do CONTRATANTE fornecer as informações e materiais necessários para a produção do anúncio.",
-  "Quando a criação do anúncio for realizada pela CONTRATADA, estarão incluídas até 03 (três) refações sem custo adicional.",
-];
 
 const MONTHS = [
   "JANEIRO",
@@ -75,7 +64,7 @@ export default async function ContractReceiptPage({
         name,
         legal_name,
         cnpj,
-        color,
+        slug,
         logo_url
       ),
 
@@ -111,6 +100,7 @@ export default async function ContractReceiptPage({
     { data: installments },
     { data: contractTvs },
     { data: responsible },
+    { data: publications },
   ] = await Promise.all([
     supabase
       .from("contract_installments")
@@ -133,10 +123,22 @@ export default async function ContractReceiptPage({
           .eq("id", contract.responsible_user_id)
           .maybeSingle()
       : Promise.resolve({ data: null }),
+    // Datas de inserção (edições já vinculadas ao contrato).
+    supabase
+      .from("contract_edition_publications")
+      .select(`
+        edition:newspaper_editions (
+          name,
+          publication_date
+        )
+      `)
+      .eq("contract_id", id)
+      .eq("active", true),
   ]);
 
   const client = getFirst(contract.client);
   const company = getFirst(contract.company);
+  const template = getContractTemplate(company?.slug);
   const product = getFirst(contract.product);
   const paymentMethod = getFirst(contract.payment_method);
 
@@ -192,7 +194,7 @@ export default async function ContractReceiptPage({
               )}`
         }`;
 
-  const observation = `O presente contrato terá vigência ${
+  const autoObservation = `O presente contrato terá vigência ${
     months
       ? `de ${months} (${numberToWords(months, "masculine")}) ${
           months === 1 ? "mês" : "meses"
@@ -204,38 +206,79 @@ export default async function ContractReceiptPage({
       : ""
   }.`;
 
+  const productName =
+    product?.name || contract.title;
+
   const serviceLines = [
-    product?.description?.trim() ||
-      product?.name ||
-      contract.title,
+    product?.description?.trim() || productName,
   ];
 
-  if (tvs.length > 0) {
-    serviceLines.push(
-      `Pontos de exibição: ${tvs
-        .map((tv) =>
-          tv.location ? `${tv.name} (${tv.location})` : tv.name
-        )
-        .join(", ")}`
-    );
+  const tvsText = tvs
+    .map((tv) =>
+      tv.location ? `${tv.name} (${tv.location})` : tv.name
+    )
+    .join(", ");
+
+  if (tvsText) {
+    serviceLines.push(`Pontos de exibição: ${tvsText}`);
   }
+
+  /*
+   * O Estafeta: tabela Serviços | Datas inserção (mín. 4
+   * linhas). Datas = edições já vinculadas ao contrato.
+   */
+  const insertionDates = (publications ?? [])
+    .map((row) => getFirst(row.edition))
+    .filter(
+      (edition): edition is NonNullable<typeof edition> =>
+        Boolean(edition?.publication_date)
+    )
+    .sort((a, b) =>
+      a.publication_date.localeCompare(b.publication_date)
+    )
+    .map(
+      (edition) =>
+        `${formatDate(edition.publication_date)} – ${edition.name}`
+    );
+
+  const serviceRowCount = Math.max(4, insertionDates.length);
+
+  const serviceRows = Array.from(
+    { length: serviceRowCount },
+    (_, index) => ({
+      service:
+        index === 0
+          ? product?.description?.trim() || productName
+          : "",
+      date: insertionDates[index] ?? "",
+    })
+  );
 
   const [startYear, startMonth] = contract.start_date
     .split("-")
     .map(Number);
 
   const data: ContractDocumentData = {
+    template: template.key,
+    accent: template.accent,
+    band: template.band,
+    titleGradient: template.titleGradient ?? null,
+    serviceMode: template.serviceMode,
+    investmentTitle: template.investmentTitle,
     companyName: company?.name ?? "Grupo Pulso",
     companyLegalName:
-      company?.legal_name || company?.name || "",
-    companyCnpj: company?.cnpj ?? "",
-    logoUrl: company?.logo_url ?? null,
-    accentColor: company?.color || "#15704f",
+      company?.legal_name ||
+      template.legalName ||
+      company?.name ||
+      "",
+    companyCnpj: company?.cnpj || template.cnpj || "",
+    logoUrl: company?.logo_url || template.logo,
     monthLabel: `${MONTHS[startMonth - 1] ?? ""} | ${startYear}`,
     clientName: client?.name ?? "",
     clientDocument: client?.cpf_cnpj ?? "",
     clientPhone: client?.phone || client?.whatsapp || "",
     service: serviceLines.join("\n"),
+    serviceRows,
     period: `${formatDate(contract.start_date)}${
       contract.end_date
         ? ` a ${formatDate(contract.end_date)}`
@@ -243,8 +286,21 @@ export default async function ContractReceiptPage({
     } · ${installmentCount}x de ${formatMoney(
       installmentAmount
     )}${paymentMethod?.name ? ` · ${paymentMethod.name}` : ""}`,
-    terms: DEFAULT_TERMS,
-    observation,
+    startShort: formatShortDate(contract.start_date),
+    endShort: contract.end_date
+      ? formatShortDate(contract.end_date)
+      : "—",
+    investment: formatNumber(installmentAmount),
+    investmentSuffix: installmentCount > 1 ? "/Mês" : "",
+    paymentMethod: paymentMethod?.name ?? "",
+    planLine: template.showPlanLine
+      ? `Plano: ${productName}${
+          tvsText ? ` · Pontos: ${tvsText}` : ""
+        }`
+      : "",
+    terms: template.terms,
+    observation:
+      template.observation === "auto" ? autoObservation : "",
     sellerName: responsible?.name ?? "",
   };
 
@@ -278,6 +334,19 @@ function formatDate(value: string) {
   const [y, m, d] = value.split("-");
 
   return `${d}/${m}/${y}`;
+}
+
+function formatShortDate(value: string) {
+  const [y, m, d] = value.split("-");
+
+  return `${d}/${m}/${y.slice(2)}`;
+}
+
+function formatNumber(value: number) {
+  return new Intl.NumberFormat("pt-BR", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(value);
 }
 
 function formatMoney(value: number) {
