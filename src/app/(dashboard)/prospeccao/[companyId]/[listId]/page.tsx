@@ -348,6 +348,16 @@ export default async function ProspeccaoListaPage({
             companyId={companyId}
             listId={listId}
             sellers={allSellers}
+            existing={allLeads.map((lead) => ({
+              id: lead.id,
+              name: lead.client_name,
+              sellerName: lead.seller_user_id
+                ? sellerNameById.get(lead.seller_user_id) ??
+                  "Vendedor"
+                : "Sem vendedor",
+              status: lead.status,
+              kind: lead.kind ?? null,
+            }))}
             showKind={showKind}
           />
         </LeadsTable>

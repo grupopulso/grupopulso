@@ -59,3 +59,48 @@ export function statusLabel(status: string) {
     )?.label ?? status
   );
 }
+
+/*
+ * Nome "comparável" do cliente, pra achar repetido no caderno:
+ * sem acento, maiúscula/minúscula, pontuação, espaços e sufixos
+ * de empresa ("Padaria Sabor & Cia Ltda" = "padaria sabor e cia").
+ */
+const COMPANY_SUFFIXES = new Set([
+  "ltda",
+  "me",
+  "epp",
+  "eireli",
+  "sa",
+  "mei",
+  "cia",
+]);
+
+export function normalizeLeadName(name: string) {
+  return name
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/&/g, " e ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .split(" ")
+    .filter((word) => word && !COMPANY_SUFFIXES.has(word))
+    .join("");
+}
+
+/*
+ * Mesmo cliente no mesmo caderno. Em caderno com Telão/TV, o
+ * mesmo cliente pode aparecer uma vez para cada tipo.
+ */
+export function isSameLead(
+  a: { name: string; kind?: string | null },
+  b: { name: string; kind?: string | null }
+) {
+  const nameA = normalizeLeadName(a.name);
+
+  if (!nameA || nameA !== normalizeLeadName(b.name)) {
+    return false;
+  }
+
+  return !a.kind || !b.kind || a.kind === b.kind;
+}

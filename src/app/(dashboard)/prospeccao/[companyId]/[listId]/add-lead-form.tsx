@@ -1,14 +1,31 @@
 "use client";
 
-import { FormEvent, useState, useTransition } from "react";
+import {
+  FormEvent,
+  useMemo,
+  useState,
+  useTransition,
+} from "react";
 import { useRouter } from "next/navigation";
 import { Plus } from "lucide-react";
 
 import { createProspectingLead } from "./actions";
 import {
+  isSameLead,
+  kindLabel,
   KIND_OPTIONS,
+  normalizeLeadName,
   STATUS_OPTIONS,
+  statusLabel,
 } from "./status";
+
+export type ExistingLead = {
+  id: string;
+  name: string;
+  sellerName: string;
+  status: string;
+  kind: string | null;
+};
 
 type Seller = {
   id: string;
@@ -33,11 +50,13 @@ export default function AddLeadForm({
   companyId,
   listId,
   sellers,
+  existing = [],
   showKind = false,
 }: {
   companyId: string;
   listId: string;
   sellers: Seller[];
+  existing?: ExistingLead[];
   showKind?: boolean;
 }) {
   const router = useRouter();
@@ -65,11 +84,55 @@ export default function AddLeadForm({
   const [isPending, startTransition] =
     useTransition();
 
+  /*
+   * Enquanto digita o nome, mostra quem já está no caderno com
+   * nome parecido; nome igual bloqueia o botão (o servidor
+   * também bloqueia).
+   */
+  const typed = normalizeLeadName(clientName);
+
+  const matches = useMemo(() => {
+    if (typed.length < 3) {
+      return [];
+    }
+
+    return existing
+      .filter((lead) =>
+        normalizeLeadName(lead.name).includes(typed)
+      )
+      .slice(0, 8);
+  }, [existing, typed]);
+
+  const duplicate = useMemo(
+    () =>
+      typed
+        ? existing.find((lead) =>
+            isSameLead(
+              { name: lead.name, kind: lead.kind },
+              {
+                name: clientName,
+                kind: showKind ? kind || null : null,
+              }
+            )
+          ) ?? null
+        : null,
+    [existing, typed, clientName, kind, showKind]
+  );
+
   function handleSubmit(
     event: FormEvent<HTMLFormElement>
   ) {
     event.preventDefault();
     setError("");
+
+    if (duplicate) {
+      setError(
+        `"${duplicate.name}" já está neste caderno (${duplicate.sellerName} · ${statusLabel(
+          duplicate.status
+        )}).`
+      );
+      return;
+    }
 
     startTransition(async () => {
       const result =
@@ -126,7 +189,10 @@ export default function AddLeadForm({
             )
           }
           placeholder="Nome do cliente"
-          className="input h-10 lg:col-span-2"
+          autoComplete="off"
+          className={`input h-10 lg:col-span-2 ${
+            duplicate ? "!border-red-400" : ""
+          }`}
         />
 
         {showKind && (
@@ -219,6 +285,32 @@ export default function AddLeadForm({
         </select>
       </div>
 
+      {matches.length > 0 && (
+        <div
+          className={`mt-2 rounded-xl border px-3 py-2 text-xs ${
+            duplicate
+              ? "border-red-200 bg-red-50 text-red-700"
+              : "border-amber-200 bg-amber-50 text-amber-800"
+          }`}
+        >
+          <p className="font-semibold">
+            {duplicate
+              ? "Esse cliente já está neste caderno — não dá para cadastrar de novo:"
+              : "Já tem cliente parecido neste caderno — confira antes de cadastrar:"}
+          </p>
+
+          <ul className="mt-1 space-y-0.5">
+            {matches.map((lead) => (
+              <li key={lead.id}>
+                <strong>{lead.name}</strong>
+                {lead.kind ? ` (${kindLabel(lead.kind)})` : ""} —{" "}
+                {lead.sellerName} · {statusLabel(lead.status)}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       <div className="mt-3 flex flex-wrap items-start gap-3">
         <textarea
           value={billingNote}
@@ -234,7 +326,7 @@ export default function AddLeadForm({
 
         <button
           type="submit"
-          disabled={isPending}
+          disabled={isPending || Boolean(duplicate)}
           className="inline-flex h-10 items-center gap-2 rounded-xl bg-[#15704f] px-4 text-sm font-semibold text-white disabled:opacity-60"
         >
           <Plus className="h-4 w-4" />
