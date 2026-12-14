@@ -22,7 +22,14 @@ import {
   NO_CITY,
   OTHER_CITY,
 } from "@/app/lib/city-name";
+import {
+  type AddressGroup,
+  groupValues,
+  neighborhoodKey,
+  streetKey,
+} from "@/app/lib/address-groups";
 import PrintedToggle from "./printed-toggle";
+import CitySelect from "./city-select";
 
 const MONTH_OPTIONS = [
   "Janeiro",
@@ -65,6 +72,8 @@ type PageProps = {
     mes?: string;
     impressa?: string;
     cidade?: string;
+    bairro?: string;
+    rua?: string;
   }>;
 };
 
@@ -81,6 +90,8 @@ export default async function AssinaturasPage({
     mes: monthParam,
     impressa: printedParam,
     cidade: cityParam,
+    bairro: neighborhoodParam,
+    rua: streetParam,
   } = await searchParams;
 
   const supabase =
@@ -114,12 +125,19 @@ export default async function AssinaturasPage({
 
   const cityFilter = (cityParam ?? "").trim();
 
+  // Valores "Cidade|CHAVE" (o mesmo nome de bairro/rua pode
+  // existir em mais de uma cidade).
+  const neighborhoodFilter = (neighborhoodParam ?? "").trim();
+  const streetFilter = (streetParam ?? "").trim();
+
   const hasFilters = Boolean(
     search ||
       statusFilter !== "all" ||
       monthFilter ||
       printedFilter ||
-      cityFilter
+      cityFilter ||
+      neighborhoodFilter ||
+      streetFilter
   );
 
   /*
@@ -274,21 +292,108 @@ export default async function AssinaturasPage({
     )
   );
 
-  const addressByClient = new Map<
-    string,
-    { line: string; city: string }
-  >();
+  // Um endereço por assinante (o principal).
+  const primaryAddressByClient = new Map<string, SubscriberAddress>();
 
   for (const address of addressChunks.flatMap(
     (chunk) => (chunk.data ?? []) as SubscriberAddress[]
   )) {
-    const existing = addressByClient.get(address.client_id);
-
-    if (existing && !address.is_primary) {
+    if (
+      primaryAddressByClient.has(address.client_id) &&
+      !address.is_primary
+    ) {
       continue;
     }
 
-    const line = [
+    primaryAddressByClient.set(address.client_id, address);
+  }
+
+  /*
+   * Bairros e ruas agrupados por cidade (junta grafias
+   * diferentes do mesmo lugar — ver lib/address-groups).
+   */
+  const addressesByCity = new Map<string, SubscriberAddress[]>();
+
+  for (const address of primaryAddressByClient.values()) {
+    const city = addressCity(address);
+
+    addressesByCity.set(city, [
+      ...(addressesByCity.get(city) ?? []),
+      address,
+    ]);
+  }
+
+  const neighborhoodOptions: [string, AddressGroup[]][] = [];
+  const streetOptions: [string, AddressGroup[]][] = [];
+
+  const addressByClient = new Map<
+    string,
+    {
+      line: string;
+      city: string;
+      neighborhood: string | null;
+      street: string | null;
+    }
+  >();
+
+  const byLabel = (a: AddressGroup, b: AddressGroup) =>
+    a.label.localeCompare(b.label, "pt-BR");
+
+  for (const [city, cityAddresses] of addressesByCity) {
+    const neighborhoods = groupValues(
+      cityAddresses.map((address) => ({
+        key: neighborhoodKey(address.neighborhood),
+        raw: address.neighborhood ?? "",
+      }))
+    );
+
+    const streets = groupValues(
+      cityAddresses.map((address) => ({
+        key: streetKey(address.street),
+        raw: address.street ?? "",
+      }))
+    );
+
+    if (neighborhoods.groups.length > 0) {
+      neighborhoodOptions.push([
+        city,
+        [...neighborhoods.groups].sort(byLabel),
+      ]);
+    }
+
+    if (streets.groups.length > 0) {
+      streetOptions.push([city, [...streets.groups].sort(byLabel)]);
+    }
+
+    for (const address of cityAddresses) {
+      const neighborhoodGroup = neighborhoods.groupOf.get(
+        neighborhoodKey(address.neighborhood)
+      );
+
+      const streetGroup = streets.groupOf.get(
+        streetKey(address.street)
+      );
+
+      addressByClient.set(address.client_id, {
+        line: formatAddressLine(address),
+        city,
+        neighborhood: neighborhoodGroup
+          ? `${city}|${neighborhoodGroup}`
+          : null,
+        street: streetGroup ? `${city}|${streetGroup}` : null,
+      });
+    }
+  }
+
+  // Cidades com mais assinantes primeiro nos grupos de opções.
+  const cityRank = (city: string) =>
+    -(addressesByCity.get(city)?.length ?? 0);
+
+  neighborhoodOptions.sort((a, b) => cityRank(a[0]) - cityRank(b[0]));
+  streetOptions.sort((a, b) => cityRank(a[0]) - cityRank(b[0]));
+
+  function formatAddressLine(address: SubscriberAddress) {
+    return [
       [address.street, address.number]
         .map((part) => part?.trim())
         .filter((part) => part && part !== "0" && part !== "-")
@@ -298,11 +403,6 @@ export default async function AssinaturasPage({
     ]
       .filter((part) => part && part !== "-")
       .join(" – ");
-
-    addressByClient.set(address.client_id, {
-      line,
-      city: addressCity(address),
-    });
   }
 
   function contractAddress(contract: {
@@ -380,6 +480,21 @@ export default async function AssinaturasPage({
         cityFilter &&
         (contractAddress(contract)?.city ?? NO_CITY) !==
           cityFilter
+      ) {
+        return false;
+      }
+
+      if (
+        neighborhoodFilter &&
+        contractAddress(contract)?.neighborhood !==
+          neighborhoodFilter
+      ) {
+        return false;
+      }
+
+      if (
+        streetFilter &&
+        contractAddress(contract)?.street !== streetFilter
       ) {
         return false;
       }
@@ -481,6 +596,14 @@ export default async function AssinaturasPage({
       params.set("cidade", cityFilter);
     }
 
+    if (neighborhoodFilter) {
+      params.set("bairro", neighborhoodFilter);
+    }
+
+    if (streetFilter) {
+      params.set("rua", streetFilter);
+    }
+
     if (targetPage > 1) {
       params.set(
         "page",
@@ -521,14 +644,14 @@ export default async function AssinaturasPage({
 
         <form
           method="get"
-          className="mt-6 flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center"
+          className="mt-6 flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 sm:flex-row sm:flex-wrap sm:items-center"
         >
           <input
             type="search"
             name="q"
             defaultValue={search}
             placeholder="Buscar por assinante, código ou endereço..."
-            className="h-11 flex-1 rounded-xl border border-slate-200 px-4 text-sm text-slate-700 outline-none focus:border-[#15704f]"
+            className="h-11 min-w-[16rem] flex-1 rounded-xl border border-slate-200 px-4 text-sm text-slate-700 outline-none focus:border-[#15704f]"
           />
 
           <select
@@ -563,19 +686,57 @@ export default async function AssinaturasPage({
             ))}
           </select>
 
-          <select
-            name="cidade"
+          <CitySelect
             defaultValue={cityFilter}
-            aria-label="Cidade"
-            className="h-11 rounded-xl border border-slate-200 px-4 text-sm text-slate-700 outline-none focus:border-[#15704f]"
-          >
-            <option value="">Todas as cidades</option>
+            options={cityOptions}
+          />
 
-            {cityOptions.map(([city, count]) => (
-              <option key={city} value={city}>
-                {city} ({count})
-              </option>
-            ))}
+          <select
+            name="bairro"
+            defaultValue={neighborhoodFilter}
+            aria-label="Bairro"
+            className="h-11 max-w-[14rem] rounded-xl border border-slate-200 px-4 text-sm text-slate-700 outline-none focus:border-[#15704f]"
+          >
+            <option value="">Todos os bairros</option>
+
+            {neighborhoodOptions
+              .filter(([city]) => !cityFilter || city === cityFilter)
+              .map(([city, groups]) => (
+                <optgroup key={city} label={city}>
+                  {groups.map((group) => (
+                    <option
+                      key={group.key}
+                      value={`${city}|${group.key}`}
+                    >
+                      {group.label} ({group.count})
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+          </select>
+
+          <select
+            name="rua"
+            defaultValue={streetFilter}
+            aria-label="Rua"
+            className="h-11 max-w-[14rem] rounded-xl border border-slate-200 px-4 text-sm text-slate-700 outline-none focus:border-[#15704f]"
+          >
+            <option value="">Todas as ruas</option>
+
+            {streetOptions
+              .filter(([city]) => !cityFilter || city === cityFilter)
+              .map(([city, groups]) => (
+                <optgroup key={city} label={city}>
+                  {groups.map((group) => (
+                    <option
+                      key={group.key}
+                      value={`${city}|${group.key}`}
+                    >
+                      {group.label} ({group.count})
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
           </select>
 
           <select
