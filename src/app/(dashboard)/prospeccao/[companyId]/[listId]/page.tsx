@@ -213,24 +213,24 @@ export default async function ProspeccaoListaPage({
       <div className="mx-auto max-w-7xl">
         <Link
           href={`/prospeccao/${companyId}`}
-          className="inline-flex items-center gap-2 text-sm font-medium text-slate-500 transition hover:text-slate-900"
+          className="inline-flex items-center gap-2 text-sm font-medium text-slate-500 transition hover:text-slate-900 print:hidden"
         >
           <ArrowLeft className="h-4 w-4" />
           Voltar
         </Link>
 
-        <h1 className="mt-5 text-2xl font-semibold text-slate-900">
+        <h1 className="mt-5 text-2xl font-semibold text-slate-900 print:hidden">
           {list.name}
         </h1>
 
-        <p className="mt-1 text-sm text-slate-500">
+        <p className="mt-1 text-sm text-slate-500 print:hidden">
           {allLeads.length} cliente(s)
           nesta lista.
         </p>
 
         {/* DASHBOARD */}
 
-        <div className="mt-5 rounded-2xl border border-slate-200 bg-white p-5">
+        <div className="mt-5 rounded-2xl border border-slate-200 bg-white p-5 print:hidden">
           <div className="flex items-center gap-2">
             <BarChart3 className="h-4 w-4 text-[#15704f]" />
 
@@ -340,6 +340,7 @@ export default async function ProspeccaoListaPage({
         <LeadsTable
           companyId={companyId}
           listId={listId}
+          listName={list.name}
           leads={allLeads}
           sellers={allSellers}
           showKind={showKind}

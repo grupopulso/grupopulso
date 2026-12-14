@@ -2,12 +2,16 @@
 
 import { useMemo, useState } from "react";
 
+import { Printer } from "lucide-react";
+
 import ColumnClearBar from "./column-clear-bar";
 import LeadRow from "./lead-row";
 import type { BulkClearFields } from "./actions";
 import {
+  kindLabel,
   KIND_OPTIONS,
   STATUS_OPTIONS,
+  statusLabel,
 } from "./status";
 
 type Seller = {
@@ -45,6 +49,7 @@ function normalize(value: string) {
 export default function LeadsTable({
   companyId,
   listId,
+  listName = "",
   leads,
   sellers,
   showKind = false,
@@ -52,6 +57,7 @@ export default function LeadsTable({
 }: {
   companyId: string;
   listId: string;
+  listName?: string;
   leads: Lead[];
   sellers: Seller[];
   showKind?: boolean;
@@ -144,9 +150,39 @@ export default function LeadsTable({
     Boolean(statusFilter) ||
     Boolean(kindFilter);
 
+  const sellerNameById = new Map(
+    sellers.map((seller) => [
+      seller.id,
+      seller.name ?? "Vendedor",
+    ])
+  );
+
+  /*
+   * Resumo dos filtros pro cabeçalho da impressão.
+   */
+  const printFilters = [
+    sellerFilter
+      ? `Vendedor: ${sellerNameById.get(sellerFilter) ?? "—"}`
+      : "Todos os vendedores",
+    statusFilter
+      ? `Situação: ${statusLabel(statusFilter)}`
+      : "Todas as situações",
+    kindFilter ? `Tipo: ${kindLabel(kindFilter)}` : "",
+    search ? `Busca: "${search}"` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  const printedSoldTotal = filteredLeads
+    .filter((lead) => lead.status === "closed")
+    .reduce(
+      (sum, lead) => sum + Number(lead.value ?? 0),
+      0
+    );
+
   return (
     <>
-      <div className="mt-5 flex flex-wrap items-center gap-3 rounded-2xl border border-slate-200 bg-white p-4">
+      <div className="mt-5 flex flex-wrap items-center gap-3 rounded-2xl border border-slate-200 bg-white p-4 print:hidden">
         <input
           value={search}
           onChange={(event) =>
@@ -250,10 +286,22 @@ export default function LeadsTable({
           {filteredLeads.length} de{" "}
           {leads.length} cliente(s)
         </span>
+
+        <button
+          type="button"
+          onClick={() => window.print()}
+          disabled={filteredLeads.length === 0}
+          title="Imprime (ou salva em PDF) só os clientes que estão na tela, com os filtros escolhidos"
+          className="ml-auto inline-flex h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-700 transition hover:border-[#15704f] hover:text-[#15704f] disabled:opacity-50"
+        >
+          <Printer className="h-4 w-4" />
+          Imprimir / PDF
+        </button>
       </div>
 
-      {children}
+      <div className="print:hidden">{children}</div>
 
+      <div className="print:hidden">
       <ColumnClearBar
         companyId={companyId}
         listId={listId}
@@ -263,8 +311,102 @@ export default function LeadsTable({
         filtered={hasActiveFilters}
         onDone={() => setColumns(NO_COLUMNS)}
       />
+      </div>
 
-      <div className="mt-4 overflow-hidden rounded-2xl border border-slate-200 bg-white">
+      {/* IMPRESSÃO: só os clientes filtrados, compacto. */}
+      <section className="hidden print:block">
+        <div className="flex items-end justify-between border-b-2 border-slate-800 pb-2">
+          <div>
+            <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+              Prospecção
+            </p>
+            <h2 className="text-lg font-bold text-slate-900">
+              {listName}
+            </h2>
+            <p className="text-[11px] text-slate-600">
+              {printFilters}
+            </p>
+          </div>
+
+          <p className="text-right text-[10px] text-slate-500">
+            {filteredLeads.length} cliente(s)
+            <br />
+            Impresso em{" "}
+            {new Intl.DateTimeFormat("pt-BR").format(
+              new Date()
+            )}
+          </p>
+        </div>
+
+        <table className="mt-2 w-full border-collapse text-left text-[10px] leading-tight">
+          <thead>
+            <tr className="border-b border-slate-400">
+              <PrintHeader>Cliente</PrintHeader>
+              {showKind && <PrintHeader>Tipo</PrintHeader>}
+              {!sellerFilter && (
+                <PrintHeader>Vendedor</PrintHeader>
+              )}
+              <PrintHeader>Valor</PrintHeader>
+              <PrintHeader>Tam.</PrintHeader>
+              <PrintHeader>Situação</PrintHeader>
+              <PrintHeader>Observações</PrintHeader>
+              <PrintHeader>Anotações</PrintHeader>
+            </tr>
+          </thead>
+
+          <tbody>
+            {filteredLeads.map((lead) => (
+              <tr
+                key={lead.id}
+                className="border-b border-slate-200"
+              >
+                <td className="py-1 pr-2 font-semibold">
+                  {lead.client_name}
+                </td>
+                {showKind && (
+                  <td className="py-1 pr-2">
+                    {lead.kind ? kindLabel(lead.kind) : ""}
+                  </td>
+                )}
+                {!sellerFilter && (
+                  <td className="py-1 pr-2">
+                    {lead.seller_user_id
+                      ? sellerNameById.get(
+                          lead.seller_user_id
+                        ) ?? ""
+                      : ""}
+                  </td>
+                )}
+                <td className="whitespace-nowrap py-1 pr-2">
+                  {lead.value !== null &&
+                  lead.value !== "" &&
+                  Number(lead.value) > 0
+                    ? formatMoney(Number(lead.value))
+                    : ""}
+                </td>
+                <td className="py-1 pr-2">
+                  {lead.size ?? ""}
+                </td>
+                <td className="whitespace-nowrap py-1 pr-2">
+                  {statusLabel(lead.status)}
+                </td>
+                <td className="whitespace-pre-wrap py-1 pr-2">
+                  {lead.billing_note ?? ""}
+                </td>
+                <td className="w-[22%] py-1" />
+              </tr>
+            ))}
+          </tbody>
+        </table>
+
+        {printedSoldTotal > 0 && (
+          <p className="mt-2 text-right text-[11px] font-semibold text-slate-800">
+            Total fechado: {formatMoney(printedSoldTotal)}
+          </p>
+        )}
+      </section>
+
+      <div className="mt-4 overflow-hidden rounded-2xl border border-slate-200 bg-white print:hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left">
             <thead className="bg-slate-50">
@@ -335,6 +477,25 @@ export default function LeadsTable({
       </div>
     </>
   );
+}
+
+function PrintHeader({
+  children,
+}: {
+  children: React.ReactNode;
+}) {
+  return (
+    <th className="py-1 pr-2 text-[9px] font-bold uppercase text-slate-600">
+      {children}
+    </th>
+  );
+}
+
+function formatMoney(value: number) {
+  return new Intl.NumberFormat("pt-BR", {
+    style: "currency",
+    currency: "BRL",
+  }).format(value);
 }
 
 function Header({

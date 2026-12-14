@@ -83,6 +83,10 @@ export default function LeadRow({
   const [editing, setEditing] =
     useState(false);
 
+  // Excluir pede confirmação (evita clique sem querer).
+  const [confirmingDelete, setConfirmingDelete] =
+    useState(false);
+
   const [clientName, setClientName] =
     useState(lead.client_name);
 
@@ -181,6 +185,8 @@ export default function LeadRow({
   }
 
   function handleDelete() {
+    setConfirmingDelete(false);
+
     startTransition(async () => {
       await deleteProspectingLead(
         companyId,
@@ -267,14 +273,36 @@ export default function LeadRow({
               <Pencil className="h-3.5 w-3.5" />
             </button>
 
-            <button
-              type="button"
-              disabled={isPending}
-              onClick={handleDelete}
-              className="rounded-lg p-1.5 text-slate-400 transition hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </button>
+            {confirmingDelete ? (
+              <span className="flex items-center gap-1 whitespace-nowrap rounded-lg bg-red-50 px-2 py-1 text-xs font-semibold text-red-700">
+                Excluir?
+                <button
+                  type="button"
+                  disabled={isPending}
+                  onClick={handleDelete}
+                  className="rounded-md bg-red-600 px-2 py-0.5 text-white hover:bg-red-700 disabled:opacity-50"
+                >
+                  Sim
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmingDelete(false)}
+                  className="rounded-md border border-red-200 bg-white px-2 py-0.5 text-red-700 hover:bg-red-100"
+                >
+                  Não
+                </button>
+              </span>
+            ) : (
+              <button
+                type="button"
+                disabled={isPending}
+                onClick={() => setConfirmingDelete(true)}
+                title="Excluir cliente do caderno"
+                className="rounded-lg p-1.5 text-slate-400 transition hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
         </td>
       </tr>
