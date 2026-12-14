@@ -17,6 +17,11 @@ import { createAdminClient } from "@/app/lib/supabase/admin";
 import RenewContractButton from "../contratos/[id]/renew-contract-button";
 
 import { FICHA_PRINT_ENTITY } from "@/app/lib/ficha-print";
+import {
+  addressCity,
+  NO_CITY,
+  OTHER_CITY,
+} from "@/app/lib/city-name";
 import PrintedToggle from "./printed-toggle";
 
 const MONTH_OPTIONS = [
@@ -59,6 +64,7 @@ type PageProps = {
     q?: string;
     mes?: string;
     impressa?: string;
+    cidade?: string;
   }>;
 };
 
@@ -74,6 +80,7 @@ export default async function AssinaturasPage({
     q: qParam,
     mes: monthParam,
     impressa: printedParam,
+    cidade: cityParam,
   } = await searchParams;
 
   const supabase =
@@ -105,11 +112,14 @@ export default async function AssinaturasPage({
       ? printedParam
       : null;
 
+  const cityFilter = (cityParam ?? "").trim();
+
   const hasFilters = Boolean(
     search ||
       statusFilter !== "all" ||
       monthFilter ||
-      printedFilter
+      printedFilter ||
+      cityFilter
   );
 
   /*
@@ -224,6 +234,115 @@ export default async function AssinaturasPage({
     );
   });
 
+  /*
+   * Endereço principal de cada assinante (para mostrar na lista
+   * e filtrar por cidade sem abrir um por um). Admin client:
+   * acesso ao O Estafeta já foi conferido acima.
+   */
+  const subscriberIds = [
+    ...new Set(
+      allContracts
+        .map((contract) => getFirst(contract.client)?.id)
+        .filter((id): id is string => Boolean(id))
+    ),
+  ];
+
+  type SubscriberAddress = {
+    client_id: string;
+    street: string | null;
+    number: string | null;
+    complement: string | null;
+    neighborhood: string | null;
+    city: string | null;
+    reference: string | null;
+    is_primary: boolean | null;
+  };
+
+  const addressChunks = await Promise.all(
+    Array.from(
+      { length: Math.ceil(subscriberIds.length / 200) },
+      (_, index) =>
+        createAdminClient()
+          .from("client_addresses")
+          .select(
+            "client_id, street, number, complement, neighborhood, city, reference, is_primary"
+          )
+          .in(
+            "client_id",
+            subscriberIds.slice(index * 200, index * 200 + 200)
+          )
+    )
+  );
+
+  const addressByClient = new Map<
+    string,
+    { line: string; city: string }
+  >();
+
+  for (const address of addressChunks.flatMap(
+    (chunk) => (chunk.data ?? []) as SubscriberAddress[]
+  )) {
+    const existing = addressByClient.get(address.client_id);
+
+    if (existing && !address.is_primary) {
+      continue;
+    }
+
+    const line = [
+      [address.street, address.number]
+        .map((part) => part?.trim())
+        .filter((part) => part && part !== "0" && part !== "-")
+        .join(", "),
+      address.complement?.trim(),
+      address.neighborhood?.trim(),
+    ]
+      .filter((part) => part && part !== "-")
+      .join(" – ");
+
+    addressByClient.set(address.client_id, {
+      line,
+      city: addressCity(address),
+    });
+  }
+
+  function contractAddress(contract: {
+    client: unknown;
+  }) {
+    const clientId = getFirst(
+      contract.client as { id: string } | { id: string }[] | null
+    )?.id;
+
+    return clientId ? addressByClient.get(clientId) ?? null : null;
+  }
+
+  /*
+   * Opções do filtro de cidade (assinaturas atuais, sem as já
+   * renovadas), da que tem mais assinantes para a que tem menos;
+   * "Outras" e "Não informada" no fim.
+   */
+  const cityCounts = new Map<string, number>();
+
+  for (const contract of allContracts) {
+    if (getContractStatus(contract) === "renewed") {
+      continue;
+    }
+
+    const city = contractAddress(contract)?.city ?? NO_CITY;
+
+    cityCounts.set(city, (cityCounts.get(city) ?? 0) + 1);
+  }
+
+  const cityOptions = [...cityCounts.entries()].sort((a, b) => {
+    const rank = (city: string) =>
+      city === OTHER_CITY ? 1 : city === NO_CITY ? 2 : 0;
+
+    return (
+      rank(a[0]) - rank(b[0]) ||
+      b[1] - a[1] ||
+      a[0].localeCompare(b[0], "pt-BR")
+    );
+  });
+
   const normalizedSearch =
     search.toLocaleLowerCase("pt-BR");
 
@@ -248,9 +367,20 @@ export default async function AssinaturasPage({
           .includes(normalizedSearch) ||
         (contract.legacy_subscription_number ?? "")
           .toLocaleLowerCase("pt-BR")
+          .includes(normalizedSearch) ||
+        (contractAddress(contract)?.line ?? "")
+          .toLocaleLowerCase("pt-BR")
           .includes(normalizedSearch);
 
       if (!matchesSearch) {
+        return false;
+      }
+
+      if (
+        cityFilter &&
+        (contractAddress(contract)?.city ?? NO_CITY) !==
+          cityFilter
+      ) {
         return false;
       }
 
@@ -347,6 +477,10 @@ export default async function AssinaturasPage({
       params.set("impressa", printedFilter);
     }
 
+    if (cityFilter) {
+      params.set("cidade", cityFilter);
+    }
+
     if (targetPage > 1) {
       params.set(
         "page",
@@ -393,7 +527,7 @@ export default async function AssinaturasPage({
             type="search"
             name="q"
             defaultValue={search}
-            placeholder="Buscar por assinante ou código..."
+            placeholder="Buscar por assinante, código ou endereço..."
             className="h-11 flex-1 rounded-xl border border-slate-200 px-4 text-sm text-slate-700 outline-none focus:border-[#15704f]"
           />
 
@@ -425,6 +559,21 @@ export default async function AssinaturasPage({
             {MONTH_OPTIONS.map((label, index) => (
               <option key={label} value={index + 1}>
                 Vence em {label.toLowerCase()}
+              </option>
+            ))}
+          </select>
+
+          <select
+            name="cidade"
+            defaultValue={cityFilter}
+            aria-label="Cidade"
+            className="h-11 rounded-xl border border-slate-200 px-4 text-sm text-slate-700 outline-none focus:border-[#15704f]"
+          >
+            <option value="">Todas as cidades</option>
+
+            {cityOptions.map(([city, count]) => (
+              <option key={city} value={city}>
+                {city} ({count})
               </option>
             ))}
           </select>
@@ -523,6 +672,9 @@ export default async function AssinaturasPage({
                       contract.id
                     ) ?? null;
 
+                  const address =
+                    contractAddress(contract);
+
                   return (
                     <tr
                       key={contract.id}
@@ -552,6 +704,25 @@ export default async function AssinaturasPage({
                         >
                           {contract.title}
                         </Link>
+
+                        {address ? (
+                          <p className="mt-1 max-w-sm text-xs text-slate-500">
+                            {address.line || "Endereço sem rua"}
+                            {address.city !== NO_CITY && (
+                              <span className="font-semibold text-slate-600">
+                                {" "}
+                                ·{" "}
+                                {address.city === OTHER_CITY
+                                  ? "Outra cidade"
+                                  : address.city}
+                              </span>
+                            )}
+                          </p>
+                        ) : (
+                          <p className="mt-1 text-xs text-slate-400">
+                            Sem endereço cadastrado
+                          </p>
+                        )}
                       </td>
 
                       <td className="px-5 py-4 text-sm text-slate-600">
