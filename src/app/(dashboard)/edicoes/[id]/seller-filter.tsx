@@ -4,8 +4,8 @@ import { usePathname, useRouter } from "next/navigation";
 import { Filter } from "lucide-react";
 
 /*
- * Filtro de vendedor das listas da edição (publicações
- * vinculadas e vendas avulsas). Aplica na hora, via URL
+ * Filtro de vendedor das vendas avulsas da edição. Aplica na
+ * hora, via URL
  * (?vendedor=<id>), e mantém a posição da página.
  */
 export default function SellerFilter({
