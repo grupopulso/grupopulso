@@ -2913,28 +2913,39 @@ export default async function EditionPage({
         {/* VENDAS AVULSAS */}
 
         <section className="mt-8 overflow-hidden rounded-2xl border border-slate-200 bg-white">
-          <div className="flex justify-between border-b border-slate-100 px-6 py-5">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 px-6 py-5">
             <div>
               <h2 className="font-semibold text-slate-900">
                 Vendas avulsas
               </h2>
 
               <p className="mt-1 text-sm text-slate-500">
-                Vendas realizadas especificamente para esta edição.
+                {sellerFilter
+                  ? `Só as vendas de ${filteredSellerName}: ${visibleSales.length} venda(s), ${formatCurrency(filteredSalesTotal)}.`
+                  : "Vendas realizadas especificamente para esta edição."}
               </p>
             </div>
 
-            {edition.status ===
-              "open" && (
-              <Link
-                href={`/edicoes/${edition.id}/vendas/nova`}
-                className="inline-flex h-9 items-center gap-2 rounded-lg border border-slate-200 px-3 text-sm font-medium text-slate-600"
-              >
-                <Plus className="h-4 w-4" />
+            <div className="flex flex-wrap items-center gap-3">
+              {sellerFilterOptions.length > 0 && (
+                <SellerFilter
+                  sellers={sellerFilterOptions}
+                  value={sellerFilter}
+                />
+              )}
 
-                Nova venda
-              </Link>
-            )}
+              {edition.status ===
+                "open" && (
+                <Link
+                  href={`/edicoes/${edition.id}/vendas/nova`}
+                  className="inline-flex h-9 items-center gap-2 rounded-lg border border-slate-200 px-3 text-sm font-medium text-slate-600"
+                >
+                  <Plus className="h-4 w-4" />
+
+                  Nova venda
+                </Link>
+              )}
+            </div>
           </div>
 
           {visibleSales.length >
