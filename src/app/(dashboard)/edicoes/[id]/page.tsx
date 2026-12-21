@@ -38,6 +38,7 @@ import SectionsManagement from "./sections-management";
 import EditionPageCountEditor from "./edition-page-count-editor";
 import EditionGoalEditor from "./edition-goal-editor";
 import EditionGeneralPositions from "./edition-general-positions";
+import SellerFilter from "./seller-filter";
 
 import {
   AddContractPublication,
@@ -61,6 +62,7 @@ type PageProps = {
 
   searchParams: Promise<{
     publicar?: string;
+    vendedor?: string;
   }>;
 };
 
@@ -208,6 +210,7 @@ export default async function EditionPage({
 
   const {
     publicar: publishContractId,
+    vendedor: sellerParam,
   } = await searchParams;
 
   const supabase =
@@ -1182,6 +1185,23 @@ export default async function EditionPage({
     );
 
   /*
+   * Filtro de vendedor das listas (publicações vinculadas =
+   * responsável do contrato; vendas avulsas = vendedor da
+   * venda). Não mexe nos totais/metas da edição.
+   */
+  const sellerFilter =
+    sellerParam && sellersById.has(sellerParam)
+      ? sellerParam
+      : "";
+
+  const sellerFilterOptions = sellers
+    .map((seller) => ({
+      id: seller.id,
+      name: seller.name ?? "Vendedor",
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name, "pt-BR"));
+
+  /*
    * =====================================================
    * VENDIDO POR CADERNO
    * =====================================================
@@ -1955,6 +1975,38 @@ export default async function EditionPage({
       edition.company
     );
 
+  const visibleContractPublications = sellerFilter
+    ? contractPublications.filter(
+        (publication) =>
+          contractsById.get(publication.contract_id)
+            ?.responsible_user_id === sellerFilter
+      )
+    : contractPublications;
+
+  const visibleSales = sellerFilter
+    ? sales.filter(
+        (sale) => sale.seller_user_id === sellerFilter
+      )
+    : sales;
+
+  const filteredSellerName = sellerFilter
+    ? sellersById.get(sellerFilter)?.name ?? "Vendedor"
+    : "";
+
+  const filteredPublicationsTotal =
+    visibleContractPublications.reduce(
+      (sum, publication) =>
+        sum + Number(publication.amount ?? 0),
+      0
+    );
+
+  const filteredSalesTotal = visibleSales
+    .filter((sale) => sale.status !== "cancelled")
+    .reduce(
+      (sum, sale) => sum + Number(sale.total_amount ?? 0),
+      0
+    );
+
   return (
     <main className="min-h-screen bg-[#f5f7f6]">
       {/* BARRA FIXA: nome da edição + data */}
@@ -2543,6 +2595,35 @@ export default async function EditionPage({
           }
         />
 
+        {/* FILTRO DE VENDEDOR (publicações + vendas avulsas) */}
+
+        {sellerFilterOptions.length > 0 && (
+          <div className="mt-8 flex flex-wrap items-center gap-x-6 gap-y-2 rounded-2xl border border-slate-200 bg-white px-6 py-4">
+            <SellerFilter
+              sellers={sellerFilterOptions}
+              value={sellerFilter}
+            />
+
+            {sellerFilter ? (
+              <p className="text-sm text-slate-600">
+                <strong className="text-slate-900">
+                  {filteredSellerName}
+                </strong>
+                : {visibleContractPublications.length}{" "}
+                publicação(ões) de contrato (
+                {formatCurrency(filteredPublicationsTotal)}) ·{" "}
+                {visibleSales.length} venda(s) avulsa(s) (
+                {formatCurrency(filteredSalesTotal)})
+              </p>
+            ) : (
+              <p className="text-xs text-slate-400">
+                Mostra só as publicações e vendas avulsas do vendedor
+                escolhido.
+              </p>
+            )}
+          </div>
+        )}
+
         {/* PUBLICAÇÕES VINCULADAS */}
 
         <section className="mt-8 overflow-hidden rounded-2xl border border-slate-200 bg-white">
@@ -2584,7 +2665,7 @@ export default async function EditionPage({
             )}
           </div>
 
-          {contractPublications.length >
+          {visibleContractPublications.length >
           0 ? (
             <div className="overflow-x-auto">
               <table className="w-full text-left">
@@ -2633,7 +2714,7 @@ export default async function EditionPage({
                 </thead>
 
                 <tbody className="divide-y divide-slate-100">
-                  {contractPublications.map(
+                  {visibleContractPublications.map(
                     (
                       publication
                     ) => {
@@ -2822,7 +2903,9 @@ export default async function EditionPage({
             </div>
           ) : (
             <div className="px-6 py-12 text-center text-sm text-slate-500">
-              Nenhuma publicação de contrato vinculada.
+              {sellerFilter
+                ? `Nenhuma publicação de contrato de ${filteredSellerName} nesta edição.`
+                : "Nenhuma publicação de contrato vinculada."}
             </div>
           )}
         </section>
@@ -2854,7 +2937,7 @@ export default async function EditionPage({
             )}
           </div>
 
-          {sales.length >
+          {visibleSales.length >
           0 ? (
             <div className="overflow-x-auto">
               <table className="w-full text-left">
@@ -2891,7 +2974,7 @@ export default async function EditionPage({
                 </thead>
 
                 <tbody>
-                  {sales.map(
+                  {visibleSales.map(
                     (
                       sale
                     ) => {
@@ -2975,7 +3058,9 @@ export default async function EditionPage({
             </div>
           ) : (
             <div className="px-6 py-12 text-center text-sm text-slate-500">
-              Nenhuma venda avulsa registrada.
+              {sellerFilter
+                ? `Nenhuma venda avulsa de ${filteredSellerName} nesta edição.`
+                : "Nenhuma venda avulsa registrada."}
             </div>
           )}
         </section>
