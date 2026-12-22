@@ -16,7 +16,11 @@ import { createAdminClient } from "@/app/lib/supabase/admin";
 
 import RenewContractButton from "../contratos/[id]/renew-contract-button";
 
-import { FICHA_PRINT_ENTITY } from "@/app/lib/ficha-print";
+import {
+  FICHA_PRINT_ENTITY,
+  FICHA_SELLER_ENTITY,
+} from "@/app/lib/ficha-print";
+import { COMPANY_PLACEHOLDER_SELLER_NAMES } from "@/app/lib/company-placeholder-sellers";
 import {
   addressCity,
   NO_CITY,
@@ -29,6 +33,9 @@ import {
   streetKey,
 } from "@/app/lib/address-groups";
 import PrintedToggle from "./printed-toggle";
+import FichaSellerSelect, {
+  type FichaSeller,
+} from "./ficha-seller-select";
 import CitySelect from "./city-select";
 
 const MONTH_OPTIONS = [
@@ -175,6 +182,74 @@ export default async function AssinaturasPage({
       printed ? log.created_at : null
     );
   }
+
+  /*
+   * Vendedor que recebeu cada ficha (último registro) e os
+   * usuários que podem receber. Admin client: a RLS de
+   * user_profiles só mostra o próprio perfil a quem não é admin.
+   */
+  const [{ data: sellerLogs }, { data: userRows }] =
+    await Promise.all([
+      fetchAllRows((from, to) =>
+        createAdminClient()
+          .from("audit_logs")
+          .select("entity_id, new_data, created_at")
+          .eq("entity_type", FICHA_SELLER_ENTITY)
+          .order("created_at", { ascending: false })
+          .order("id")
+          .range(from, to)
+      ),
+
+      createAdminClient()
+        .from("user_profiles")
+        .select("id, name, active")
+        .order("name"),
+    ]);
+
+  const fichaSellerByContract = new Map<
+    string,
+    { sellerId: string; assignedAt: string } | null
+  >();
+
+  for (const log of sellerLogs) {
+    if (
+      !log.entity_id ||
+      fichaSellerByContract.has(log.entity_id)
+    ) {
+      continue;
+    }
+
+    const sellerId = (
+      log.new_data as { seller_user_id?: string | null } | null
+    )?.seller_user_id;
+
+    fichaSellerByContract.set(
+      log.entity_id,
+      sellerId
+        ? { sellerId, assignedAt: log.created_at }
+        : null
+    );
+  }
+
+  const placeholderNames = new Set(
+    Object.values(COMPANY_PLACEHOLDER_SELLER_NAMES)
+  );
+
+  // Quem saiu só aparece onde já estava marcado.
+  const fichaSellersFor = (
+    assignedId: string | undefined
+  ): FichaSeller[] =>
+    (userRows ?? [])
+      .filter(
+        (user) =>
+          user.id === assignedId ||
+          (user.active &&
+            !placeholderNames.has(user.name ?? ""))
+      )
+      .map((user) => ({
+        id: user.id,
+        name: user.name ?? "Usuário sem nome",
+      }));
 
   /*
    * Escopo fixo no O Estafeta — assinaturas não
@@ -836,6 +911,11 @@ export default async function AssinaturasPage({
                   const address =
                     contractAddress(contract);
 
+                  const fichaSeller =
+                    fichaSellerByContract.get(
+                      contract.id
+                    ) ?? null;
+
                   return (
                     <tr
                       key={contract.id}
@@ -956,6 +1036,14 @@ export default async function AssinaturasPage({
                           <PrintedToggle
                             contractId={contract.id}
                             printedAt={printedAt}
+                          />
+
+                          <FichaSellerSelect
+                            contractId={contract.id}
+                            sellers={fichaSellersFor(
+                              fichaSeller?.sellerId
+                            )}
+                            assignment={fichaSeller}
                           />
                         </div>
                       </td>

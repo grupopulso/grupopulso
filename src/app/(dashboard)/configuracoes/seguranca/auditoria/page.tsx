@@ -16,7 +16,18 @@ import {
   requireAdmin,
 } from "@/app/lib/permissions";
 
+import {
+  clientLogChanges,
+  loadLogClientNames,
+  logMatchesSearch,
+} from "@/app/lib/audit-search";
+import { fetchAllRows } from "@/app/lib/fetch-all";
+
+// Sem busca por nome, mostra só os registros mais recentes.
+const RECENT_LIMIT = 500;
+
 type SearchParams = Promise<{
+  q?: string;
   module?: string;
   action?: string;
   user?: string;
@@ -50,6 +61,8 @@ const MODULE_LABELS: Record<string, string> = {
   dashboard: "Visão Geral",
   clients: "Clientes",
   subscribers: "Assinantes",
+  subscriptions: "Assinaturas",
+  editions: "Edições",
   routes: "Rotas",
   products: "Produtos",
   contracts: "Contratos",
@@ -102,64 +115,81 @@ export default async function AuditoriaPage({
     (usersResult.data ??
       []) as UserProfile[];
 
-  let query = supabase
-    .from("audit_logs")
-    .select(`
-      id,
-      user_id,
-      module,
-      action,
-      entity_type,
-      entity_id,
-      description,
-      old_data,
-      new_data,
-      created_at
-    `)
-    .order("created_at", {
-      ascending: false,
-    })
-    .limit(500);
+  const search =
+    (params.q ?? "").trim();
 
-  if (params.module) {
-    query = query.eq(
-      "module",
-      params.module
-    );
-  }
+  const buildQuery = (
+    from: number,
+    to: number
+  ) => {
+    let query = supabase
+      .from("audit_logs")
+      .select(`
+        id,
+        user_id,
+        module,
+        action,
+        entity_type,
+        entity_id,
+        description,
+        old_data,
+        new_data,
+        created_at
+      `)
+      .order("created_at", {
+        ascending: false,
+      })
+      .order("id")
+      .range(from, to);
 
-  if (params.action) {
-    query = query.eq(
-      "action",
-      params.action
-    );
-  }
+    if (params.module) {
+      query = query.eq(
+        "module",
+        params.module
+      );
+    }
 
-  if (params.user) {
-    query = query.eq(
-      "user_id",
-      params.user
-    );
-  }
+    if (params.action) {
+      query = query.eq(
+        "action",
+        params.action
+      );
+    }
 
-  if (params.start) {
-    query = query.gte(
-      "created_at",
-      `${params.start}T00:00:00`
-    );
-  }
+    if (params.user) {
+      query = query.eq(
+        "user_id",
+        params.user
+      );
+    }
 
-  if (params.end) {
-    query = query.lte(
-      "created_at",
-      `${params.end}T23:59:59`
-    );
-  }
+    if (params.start) {
+      query = query.gte(
+        "created_at",
+        `${params.start}T00:00:00`
+      );
+    }
 
+    if (params.end) {
+      query = query.lte(
+        "created_at",
+        `${params.end}T23:59:59`
+      );
+    }
+
+    return query;
+  };
+
+  /*
+   * Com busca por nome, olha o histórico inteiro (não só os
+   * mais recentes), senão uma mudança antiga não apareceria.
+   */
   const {
     data: logsData,
     error,
-  } = await query;
+  } = search
+    ? await fetchAllRows(buildQuery)
+    : await buildQuery(0, RECENT_LIMIT - 1);
 
   if (error) {
     console.error(
@@ -172,9 +202,31 @@ export default async function AuditoriaPage({
     );
   }
 
-  const logs =
+  const loadedLogs =
     (logsData ??
       []) as AuditLog[];
+
+  const clientNames =
+    await loadLogClientNames(
+      loadedLogs
+    );
+
+  const clientNameOf = (
+    log: AuditLog
+  ) =>
+    clientNames.get(
+      log.entity_id ?? ""
+    );
+
+  const logs = search
+    ? loadedLogs.filter((log) =>
+        logMatchesSearch(
+          log,
+          clientNameOf(log),
+          search
+        )
+      )
+    : loadedLogs;
 
   const userMap =
     new Map(
@@ -244,7 +296,19 @@ export default async function AuditoriaPage({
             </h2>
           </div>
 
-          <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-5">
+          <div className="mt-5">
+            <FilterField label="Buscar por nome">
+              <input
+                type="search"
+                name="q"
+                defaultValue={search}
+                placeholder="Nome do cliente ou parte da descrição..."
+                className="input"
+              />
+            </FilterField>
+          </div>
+
+          <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-5">
             <FilterField label="Módulo">
               <select
                 name="module"
@@ -503,6 +567,13 @@ export default async function AuditoriaPage({
                         <p className="text-sm leading-6 text-slate-700">
                           {log.description}
                         </p>
+
+                        <LogDetails
+                          log={log}
+                          clientName={clientNameOf(
+                            log
+                          )}
+                        />
                       </td>
 
                       <td className="px-5 py-4">
@@ -541,7 +612,9 @@ export default async function AuditoriaPage({
                       </p>
 
                       <p className="mt-1 text-xs text-slate-400">
-                        Os eventos começarão a aparecer conforme as ações de auditoria forem integradas ao sistema.
+                        {search
+                          ? `Nada no histórico com "${search}". Confira a escrita ou limpe os outros filtros.`
+                          : "Os eventos começarão a aparecer conforme as ações de auditoria forem integradas ao sistema."}
                       </p>
                     </td>
                   </tr>
@@ -552,6 +625,46 @@ export default async function AuditoriaPage({
         </section>
       </div>
     </main>
+  );
+}
+
+function LogDetails({
+  log,
+  clientName,
+}: {
+  log: AuditLog;
+  clientName: string | undefined;
+}) {
+  const changes =
+    clientLogChanges(log);
+
+  const showClient =
+    clientName &&
+    !log.description.includes(
+      clientName
+    );
+
+  if (!showClient && !changes) {
+    return null;
+  }
+
+  return (
+    <div className="mt-1 text-xs leading-5 text-slate-500">
+      {showClient && (
+        <p>Cliente: {clientName}</p>
+      )}
+
+      {changes?.map((change) => (
+        <p key={change}>{change}</p>
+      ))}
+
+      {changes?.length === 0 && (
+        <p>
+          Nome, documento e contatos não mudaram (pode ter sido
+          endereço ou empresa vinculada).
+        </p>
+      )}
+    </div>
   );
 }
 
