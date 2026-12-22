@@ -10,7 +10,16 @@ import {
   RotateCcw,
 } from "lucide-react";
 
-import { setFichaPrinted } from "@/app/(dashboard)/assinaturas/actions";
+import {
+  setFichaPrinted,
+  setFichaSeller,
+} from "@/app/(dashboard)/assinaturas/actions";
+import SellerDialog from "@/app/(dashboard)/assinaturas/seller-dialog";
+import {
+  type FichaAssignment,
+  type FichaSeller,
+  formatFichaDate,
+} from "@/app/lib/ficha-print";
 
 export type FichaInitial = {
   isRenewal: boolean;
@@ -52,9 +61,13 @@ const PAYMENT_OPTIONS: {
  */
 export default function FichaForm({
   contractId,
+  sellers,
+  assignment,
   initial,
 }: {
   contractId: string;
+  sellers: FichaSeller[];
+  assignment: FichaAssignment | null;
   initial: FichaInitial;
 }) {
   const [values, setValues] = useState({
@@ -65,6 +78,49 @@ export default function FichaForm({
 
   const [payment, setPayment] =
     useState<PaymentOption | null>(null);
+
+  // Imprimir exige saber quem vai fazer a renovação.
+  const [currentAssignment, setCurrentAssignment] =
+    useState(assignment);
+  const [askingSeller, setAskingSeller] = useState(false);
+
+  async function markPrintedAndPrint() {
+    // Marca "Impressa" na lista de assinaturas.
+    try {
+      await setFichaPrinted(contractId, true);
+    } catch (err) {
+      console.error(
+        "Erro ao marcar ficha como impressa:",
+        err
+      );
+    }
+
+    // Dá tempo de a janelinha fechar e o nome entrar na ficha.
+    setTimeout(() => window.print(), 100);
+  }
+
+  async function confirmSeller(seller: FichaSeller) {
+    const saved = await setFichaSeller(
+      contractId,
+      seller.id
+    ).catch(() => null);
+
+    if (!saved?.success) {
+      return saved?.error ?? "Não salvou, tente de novo.";
+    }
+
+    setCurrentAssignment({
+      sellerId: seller.id,
+      sellerName: seller.name,
+      assignedAt: new Date().toISOString(),
+    });
+    set("vendor", seller.name);
+    setAskingSeller(false);
+
+    await markPrintedAndPrint();
+
+    return null;
+  }
 
   function set(
     field: keyof typeof values,
@@ -79,6 +135,8 @@ export default function FichaForm({
   function reset() {
     setValues({
       ...initial,
+      vendor:
+        currentAssignment?.sellerName ?? initial.vendor,
       condition: "",
       notes: "",
     });
@@ -231,6 +289,15 @@ export default function FichaForm({
           ficam em branco pra preencher na visita. Com a ficha
           preenchida, use <strong>Registrar renovação</strong> pra
           passar os dados pro contrato.
+          {currentAssignment && (
+            <>
+              {" "}
+              Renovação com{" "}
+              <strong>{currentAssignment.sellerName}</strong>,
+              entregue em{" "}
+              {formatFichaDate(currentAssignment.assignedAt)}.
+            </>
+          )}
         </p>
 
         <div className="actions">
@@ -253,18 +320,12 @@ export default function FichaForm({
 
           <button
             type="button"
-            onClick={async () => {
-              // Marca "Impressa" na lista de assinaturas.
-              try {
-                await setFichaPrinted(contractId, true);
-              } catch (err) {
-                console.error(
-                  "Erro ao marcar ficha como impressa:",
-                  err
-                );
+            onClick={() => {
+              if (currentAssignment) {
+                void markPrintedAndPrint();
+              } else {
+                setAskingSeller(true);
               }
-
-              window.print();
             }}
             className="btn-primary"
           >
@@ -273,6 +334,15 @@ export default function FichaForm({
           </button>
         </div>
       </div>
+
+      {askingSeller && (
+        <SellerDialog
+          sellers={sellers}
+          confirmLabel="Salvar e imprimir"
+          onConfirm={confirmSeller}
+          onClose={() => setAskingSeller(false)}
+        />
+      )}
 
       <div className="folha">
         {via}

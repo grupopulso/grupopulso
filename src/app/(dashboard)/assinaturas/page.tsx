@@ -17,10 +17,13 @@ import { createAdminClient } from "@/app/lib/supabase/admin";
 import RenewContractButton from "../contratos/[id]/renew-contract-button";
 
 import {
-  FICHA_PRINT_ENTITY,
-  FICHA_SELLER_ENTITY,
+  formatFichaDate,
+  getRenewalInfo,
 } from "@/app/lib/ficha-print";
-import { COMPANY_PLACEHOLDER_SELLER_NAMES } from "@/app/lib/company-placeholder-sellers";
+import {
+  loadFichaMarks,
+  loadFichaSellers,
+} from "@/app/lib/ficha-marks";
 import {
   addressCity,
   NO_CITY,
@@ -32,10 +35,7 @@ import {
   neighborhoodKey,
   streetKey,
 } from "@/app/lib/address-groups";
-import PrintedToggle from "./printed-toggle";
-import FichaSellerSelect, {
-  type FichaSeller,
-} from "./ficha-seller-select";
+import FichaActions from "./ficha-actions";
 import CitySelect from "./city-select";
 
 const MONTH_OPTIONS = [
@@ -54,6 +54,9 @@ const MONTH_OPTIONS = [
 ];
 
 const PAGE_SIZE = 20;
+
+// Aba das fichas impressas que ainda não têm vendedor.
+const NO_SELLER = "sem";
 
 type ContractStatusFilter =
   | "all"
@@ -81,6 +84,7 @@ type PageProps = {
     cidade?: string;
     bairro?: string;
     rua?: string;
+    vendedor?: string;
   }>;
 };
 
@@ -99,6 +103,7 @@ export default async function AssinaturasPage({
     cidade: cityParam,
     bairro: neighborhoodParam,
     rua: streetParam,
+    vendedor: sellerParam,
   } = await searchParams;
 
   const supabase =
@@ -137,6 +142,9 @@ export default async function AssinaturasPage({
   const neighborhoodFilter = (neighborhoodParam ?? "").trim();
   const streetFilter = (streetParam ?? "").trim();
 
+  // Id do vendedor que está com a ficha, ou NO_SELLER.
+  const sellerFilter = (sellerParam ?? "").trim();
+
   const hasFilters = Boolean(
     search ||
       statusFilter !== "all" ||
@@ -144,112 +152,24 @@ export default async function AssinaturasPage({
       printedFilter ||
       cityFilter ||
       neighborhoodFilter ||
-      streetFilter
+      streetFilter ||
+      sellerFilter
   );
 
   /*
-   * Fichas de renovação já impressas: último registro de cada
-   * contrato no histórico (ver assinaturas/actions.ts).
+   * Fichas de renovação: quando foi impressa, com qual vendedor
+   * está e quem pode receber.
    */
-  const { data: printLogs } = await fetchAllRows(
-    (from, to) =>
-      createAdminClient()
-        .from("audit_logs")
-        .select("entity_id, new_data, created_at")
-        .eq("entity_type", FICHA_PRINT_ENTITY)
-        .order("created_at", { ascending: false })
-        .order("id")
-        .range(from, to)
-  );
-
-  const printedAtByContract = new Map<string, string | null>();
-
-  for (const log of printLogs ?? []) {
-    if (
-      !log.entity_id ||
-      printedAtByContract.has(log.entity_id)
-    ) {
-      continue;
-    }
-
-    const printed = Boolean(
-      (log.new_data as { printed?: boolean } | null)
-        ?.printed
-    );
-
-    printedAtByContract.set(
-      log.entity_id,
-      printed ? log.created_at : null
-    );
-  }
-
-  /*
-   * Vendedor que recebeu cada ficha (último registro) e os
-   * usuários que podem receber. Admin client: a RLS de
-   * user_profiles só mostra o próprio perfil a quem não é admin.
-   */
-  const [{ data: sellerLogs }, { data: userRows }] =
-    await Promise.all([
-      fetchAllRows((from, to) =>
-        createAdminClient()
-          .from("audit_logs")
-          .select("entity_id, new_data, created_at")
-          .eq("entity_type", FICHA_SELLER_ENTITY)
-          .order("created_at", { ascending: false })
-          .order("id")
-          .range(from, to)
-      ),
-
-      createAdminClient()
-        .from("user_profiles")
-        .select("id, name, active")
-        .order("name"),
-    ]);
-
-  const fichaSellerByContract = new Map<
-    string,
-    { sellerId: string; assignedAt: string } | null
-  >();
-
-  for (const log of sellerLogs) {
-    if (
-      !log.entity_id ||
-      fichaSellerByContract.has(log.entity_id)
-    ) {
-      continue;
-    }
-
-    const sellerId = (
-      log.new_data as { seller_user_id?: string | null } | null
-    )?.seller_user_id;
-
-    fichaSellerByContract.set(
-      log.entity_id,
-      sellerId
-        ? { sellerId, assignedAt: log.created_at }
-        : null
-    );
-  }
-
-  const placeholderNames = new Set(
-    Object.values(COMPANY_PLACEHOLDER_SELLER_NAMES)
-  );
-
-  // Quem saiu só aparece onde já estava marcado.
-  const fichaSellersFor = (
-    assignedId: string | undefined
-  ): FichaSeller[] =>
-    (userRows ?? [])
-      .filter(
-        (user) =>
-          user.id === assignedId ||
-          (user.active &&
-            !placeholderNames.has(user.name ?? ""))
-      )
-      .map((user) => ({
-        id: user.id,
-        name: user.name ?? "Usuário sem nome",
-      }));
+  const [
+    {
+      printedAt: printedAtByContract,
+      assignments: fichaSellerByContract,
+    },
+    fichaSellers,
+  ] = await Promise.all([
+    loadFichaMarks(),
+    loadFichaSellers(access.estafetaCompany.id),
+  ]);
 
   /*
    * Escopo fixo no O Estafeta — assinaturas não
@@ -518,6 +438,90 @@ export default async function AssinaturasPage({
     );
   });
 
+  /*
+   * Abas por vendedor: quantas fichas cada um ainda tem para
+   * renovar (as já renovadas aparecem na aba, mas não contam).
+   */
+  const { data: existingContracts } = await fetchAllRows(
+    (from, to) =>
+      createAdminClient()
+        .from("contracts")
+        .select("id")
+        .eq("company_id", access.estafetaCompany.id)
+        .order("id")
+        .range(from, to)
+  );
+
+  const existingIds = new Set(
+    existingContracts.map((contract) => contract.id)
+  );
+
+  // Renovação apagada depois não conta: dá pra renovar de novo.
+  const renewalOf = (contract: { notes: string | null }) => {
+    const info = getRenewalInfo(contract.notes);
+
+    return info && existingIds.has(info.newContractId)
+      ? info
+      : null;
+  };
+
+  const isPendingRenewal = (
+    contract: (typeof allContracts)[number]
+  ) =>
+    contract.status !== "cancelled" &&
+    !renewalOf(contract);
+
+  const matchesSeller = (
+    contract: (typeof allContracts)[number],
+    seller: string
+  ) => {
+    const assignment = fichaSellerByContract.get(contract.id);
+
+    return seller === NO_SELLER
+      ? !assignment &&
+          Boolean(printedAtByContract.get(contract.id)) &&
+          isPendingRenewal(contract)
+      : assignment?.sellerId === seller;
+  };
+
+  const sellerNames = new Map(
+    fichaSellers.map((seller) => [seller.id, seller.name])
+  );
+
+  // Quem saiu continua com aba enquanto tiver ficha.
+  for (const contract of allContracts) {
+    const assignment = fichaSellerByContract.get(contract.id);
+
+    if (assignment && !sellerNames.has(assignment.sellerId)) {
+      sellerNames.set(
+        assignment.sellerId,
+        assignment.sellerName
+      );
+    }
+  }
+
+  const sellerTabs = [
+    ...[...sellerNames].map(([id, name]) => ({ id, name })),
+    { id: NO_SELLER, name: "Impressas sem vendedor" },
+  ].map((tab) => {
+    const own = allContracts.filter((contract) =>
+      matchesSeller(contract, tab.id)
+    );
+
+    const pending = own.filter(isPendingRenewal).length;
+
+    return {
+      ...tab,
+      pending,
+      renewed: own.filter((contract) =>
+        Boolean(renewalOf(contract))
+      ).length,
+    };
+  });
+
+  const activeSellerTab =
+    sellerTabs.find((tab) => tab.id === sellerFilter) ?? null;
+
   const normalizedSearch =
     search.toLocaleLowerCase("pt-BR");
 
@@ -583,6 +587,13 @@ export default async function AssinaturasPage({
         return false;
       }
 
+      if (
+        sellerFilter &&
+        !matchesSeller(contract, sellerFilter)
+      ) {
+        return false;
+      }
+
       if (printedFilter) {
         const printed = Boolean(
           printedAtByContract.get(contract.id)
@@ -597,7 +608,7 @@ export default async function AssinaturasPage({
     });
 
   const hiddenRenewedCount =
-    statusFilter === "all"
+    statusFilter === "all" && !sellerFilter
       ? searchedContracts.filter(
           (contract) =>
             getContractStatus(contract) ===
@@ -610,10 +621,21 @@ export default async function AssinaturasPage({
       const contractStatus =
         getContractStatus(contract);
 
+      // Na aba do vendedor a já renovada também aparece.
       return statusFilter === "all"
-        ? contractStatus !== "renewed"
+        ? Boolean(sellerFilter) ||
+            contractStatus !== "renewed"
         : contractStatus === statusFilter;
     });
+
+  // Na aba do vendedor, primeiro o que falta renovar.
+  if (sellerFilter) {
+    filteredContracts.sort(
+      (a, b) =>
+        Number(isPendingRenewal(b)) -
+        Number(isPendingRenewal(a))
+    );
+  }
 
   const totalContracts =
     filteredContracts.length;
@@ -679,6 +701,10 @@ export default async function AssinaturasPage({
       params.set("rua", streetFilter);
     }
 
+    if (sellerFilter) {
+      params.set("vendedor", sellerFilter);
+    }
+
     if (targetPage > 1) {
       params.set(
         "page",
@@ -717,10 +743,90 @@ export default async function AssinaturasPage({
           </Link>
         </div>
 
+        <nav
+          aria-label="Fichas de renovação por vendedor"
+          className="mt-6"
+        >
+          <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+            Fichas com cada vendedor
+          </p>
+
+          <div className="mt-2 flex flex-wrap gap-2">
+            {[
+              {
+                id: "",
+                name: "Todas as assinaturas",
+                pending: null,
+              },
+              ...sellerTabs.filter(
+                (tab) =>
+                  tab.id !== NO_SELLER ||
+                  tab.pending > 0 ||
+                  sellerFilter === NO_SELLER
+              ),
+            ].map((tab) => {
+              const selected = tab.id === sellerFilter;
+
+              return (
+                <Link
+                  key={tab.id || "todas"}
+                  href={
+                    tab.id
+                      ? `/assinaturas?vendedor=${tab.id}`
+                      : "/assinaturas"
+                  }
+                  aria-current={selected ? "page" : undefined}
+                  className={`inline-flex h-9 items-center gap-2 rounded-xl border px-3 text-sm font-semibold transition ${
+                    selected
+                      ? "border-[#15704f] bg-[#15704f] text-white"
+                      : "border-slate-200 bg-white text-slate-700 hover:border-[#15704f]/40"
+                  }`}
+                >
+                  {tab.name}
+
+                  {tab.pending !== null && (
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-xs ${
+                        selected
+                          ? "bg-white/20"
+                          : tab.pending > 0
+                            ? "bg-amber-100 text-amber-800"
+                            : "bg-slate-100 text-slate-400"
+                      }`}
+                    >
+                      {tab.pending}
+                    </span>
+                  )}
+                </Link>
+              );
+            })}
+          </div>
+
+          {activeSellerTab && (
+            <p className="mt-2 text-sm text-slate-600">
+              {activeSellerTab.id === NO_SELLER
+                ? "Fichas impressas antes de o vendedor ser obrigatório. Marque em cada uma com quem ela está."
+                : `${activeSellerTab.name}: ${activeSellerTab.pending} para renovar, ${activeSellerTab.renewed} já ${
+                    activeSellerTab.renewed === 1
+                      ? "renovada"
+                      : "renovadas"
+                  }.`}
+            </p>
+          )}
+        </nav>
+
         <form
           method="get"
-          className="mt-6 flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 sm:flex-row sm:flex-wrap sm:items-center"
+          className="mt-5 flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 sm:flex-row sm:flex-wrap sm:items-center"
         >
+          {sellerFilter && (
+            <input
+              type="hidden"
+              name="vendedor"
+              value={sellerFilter}
+            />
+          )}
+
           <input
             type="search"
             name="q"
@@ -916,6 +1022,8 @@ export default async function AssinaturasPage({
                       contract.id
                     ) ?? null;
 
+                  const renewal = renewalOf(contract);
+
                   return (
                     <tr
                       key={contract.id}
@@ -1012,8 +1120,15 @@ export default async function AssinaturasPage({
 
                       <td className="px-5 py-4">
                         <div className="flex flex-wrap items-center gap-2">
-                          {status !==
-                            "cancelled" && (
+                          {renewal ? (
+                            <Link
+                              href={`/contratos/${renewal.newContractId}`}
+                              className="inline-flex h-8 items-center rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-100"
+                            >
+                              Renovada em{" "}
+                              {formatFichaDate(renewal.renewedOn)}
+                            </Link>
+                          ) : status !== "cancelled" && (
                             <RenewContractButton
                               contractId={
                                 contract.id
@@ -1025,25 +1140,11 @@ export default async function AssinaturasPage({
                             />
                           )}
 
-                          <Link
-                            href={`/contratos/${contract.id}/recibo-assinatura`}
-                            target="_blank"
-                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
-                          >
-                            Recibo
-                          </Link>
-
-                          <PrintedToggle
+                          <FichaActions
                             contractId={contract.id}
-                            printedAt={printedAt}
-                          />
-
-                          <FichaSellerSelect
-                            contractId={contract.id}
-                            sellers={fichaSellersFor(
-                              fichaSeller?.sellerId
-                            )}
+                            sellers={fichaSellers}
                             assignment={fichaSeller}
+                            printedAt={printedAt}
                           />
                         </div>
                       </td>

@@ -31,6 +31,11 @@ import {
 import {
   fetchSellerCompetenceRecords,
 } from "@/app/lib/seller-performance";
+import { loadFichaMarks } from "@/app/lib/ficha-marks";
+import {
+  formatFichaDate,
+  getRenewalInfo,
+} from "@/app/lib/ficha-print";
 
 import SellerPicker from "./seller-picker";
 
@@ -309,6 +314,8 @@ export default async function MeuPainelPage({
    */
 
   const adminDb = createAdminClient();
+
+  const fichasPromise = loadSellerFichas(userId);
 
   const salesPromise = Promise.resolve(
     supabase
@@ -660,6 +667,25 @@ export default async function MeuPainelPage({
       (total, sale) => total + sale.total,
       0
     );
+
+  /*
+   * =========================
+   * FICHAS DE RENOVAÇÃO COM O VENDEDOR
+   * =========================
+   */
+
+  const fichas = await fichasPromise;
+
+  const pendingFichas = fichas.filter(
+    (ficha) => !ficha.renewal
+  );
+
+  const renewedFichas = fichas.filter(
+    (ficha) =>
+      ficha.renewal &&
+      ficha.renewal.renewedOn >= periodStart &&
+      ficha.renewal.renewedOn < periodEndExclusive
+  );
 
   /*
    * =========================
@@ -1377,6 +1403,83 @@ export default async function MeuPainelPage({
           </Panel>
         )}
 
+        {/* FICHAS DE RENOVAÇÃO */}
+
+        {fichas.length > 0 && (
+          <Panel
+            title="Fichas de renovação do jornal"
+            subtitle={`${pendingFichas.length} para renovar · ${renewedFichas.length} ${
+              renewedFichas.length === 1
+                ? "renovada"
+                : "renovadas"
+            } em ${period.label}.`}
+          >
+            {pendingFichas.length + renewedFichas.length ===
+            0 ? (
+              <EmptyRow text="Nenhuma ficha pendente nem renovada neste período." />
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {[...pendingFichas, ...renewedFichas].map(
+                  (ficha) => (
+                    <div
+                      key={ficha.id}
+                      className="flex flex-wrap items-center justify-between gap-3 py-4"
+                    >
+                      <div className="min-w-0">
+                        <Link
+                          href={`/contratos/${ficha.id}`}
+                          className="text-sm font-semibold text-slate-900 hover:text-[#15704f]"
+                        >
+                          {ficha.clientName}
+                        </Link>
+
+                        <p className="mt-1 text-xs text-slate-500">
+                          {ficha.title}
+                          {" · vence em "}
+                          {formatDate(ficha.endDate)}
+                          {" · recebida em "}
+                          {formatFichaDate(ficha.assignedAt)}
+                          {ficha.printedAt
+                            ? ` · impressa em ${formatFichaDate(
+                                ficha.printedAt
+                              )}`
+                            : " · ainda não impressa"}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-semibold text-slate-700">
+                          {formatCurrency(ficha.value)}
+                        </span>
+
+                        {ficha.renewal ? (
+                          <Link
+                            href={`/contratos/${ficha.renewal.newContractId}`}
+                            className="inline-flex h-9 items-center rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-100"
+                          >
+                            Renovada em{" "}
+                            {formatFichaDate(
+                              ficha.renewal.renewedOn
+                            )}
+                          </Link>
+                        ) : (
+                          <Link
+                            href={`/contratos/${ficha.id}/renovar`}
+                            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#15704f] px-3 text-xs font-semibold text-white transition hover:bg-[#105c41]"
+                          >
+                            <RefreshCw className="h-3.5 w-3.5" />
+                            Renovar
+                          </Link>
+                        )}
+                      </div>
+                    </div>
+                  )
+                )}
+              </div>
+            )}
+          </Panel>
+        )}
+
         {/* RENOVAÇÕES / A VENCER */}
 
         <Panel
@@ -1882,6 +1985,94 @@ function SellerGoalSummaryCard({
       )}
     </div>
   );
+}
+
+/*
+ * Assinaturas cuja ficha de renovação está com o vendedor. Via
+ * service role: o contrato antigo pode ser de outro responsável.
+ * `userId` já foi conferido (só admin vê o painel de outro).
+ */
+async function loadSellerFichas(userId: string) {
+  const adminDb = createAdminClient();
+
+  const { printedAt, assignments } = await loadFichaMarks();
+
+  const ids = [...assignments]
+    .filter(
+      ([, assignment]) => assignment?.sellerId === userId
+    )
+    .map(([contractId]) => contractId);
+
+  const loadByIds = async (contractIds: string[]) => {
+    const chunks = await Promise.all(
+      Array.from(
+        { length: Math.ceil(contractIds.length / 100) },
+        (_, index) =>
+          adminDb
+            .from("contracts")
+            .select(
+              "id, title, end_date, value, status, notes, client:clients ( id, name )"
+            )
+            .in(
+              "id",
+              contractIds.slice(index * 100, (index + 1) * 100)
+            )
+      )
+    );
+
+    return chunks.flatMap(({ data, error }) => {
+      if (error) {
+        console.error(
+          "Erro ao carregar as fichas do vendedor:",
+          error
+        );
+      }
+
+      return data ?? [];
+    });
+  };
+
+  const contracts = await loadByIds(ids);
+
+  // Renovação apagada depois não conta como feita.
+  const renewals = new Set(
+    (
+      await loadByIds(
+        contracts.flatMap((contract) => {
+          const info = getRenewalInfo(contract.notes);
+
+          return info ? [info.newContractId] : [];
+        })
+      )
+    ).map((contract) => contract.id)
+  );
+
+  return contracts
+    .filter((contract) => contract.status !== "cancelled")
+    .map((contract) => {
+      const info = getRenewalInfo(contract.notes);
+
+      return {
+        id: contract.id,
+        title: contract.title,
+        clientName:
+          getFirst<NamedRef>(contract.client)?.name ?? "—",
+        endDate: contract.end_date,
+        value: Number(contract.value ?? 0),
+        assignedAt:
+          assignments.get(contract.id)?.assignedAt ?? "",
+        printedAt: printedAt.get(contract.id) ?? null,
+        renewal:
+          info && renewals.has(info.newContractId)
+            ? info
+            : null,
+      };
+    })
+    .sort((a, b) =>
+      String(a.endDate ?? "").localeCompare(
+        String(b.endDate ?? "")
+      )
+    );
 }
 
 function Panel({

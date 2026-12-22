@@ -33,6 +33,14 @@ import {
   snapshotContract,
 } from "@/app/lib/audit-changes";
 
+import {
+  findRenewalSeller,
+} from "@/app/lib/ficha-marks";
+
+import type {
+  FichaSeller,
+} from "@/app/lib/ficha-print";
+
 export type RenewalPrefill = {
   sourceContractId: string;
   clientId: string;
@@ -49,6 +57,12 @@ export type RenewalPrefill = {
   endDate: string;
   firstDueDate: string;
   responsibleUserId: string | null;
+
+  /*
+   * Vendedor que está com a ficha de renovação (assinaturas). A
+   * renovação e a comissão nascem no nome dele.
+   */
+  fichaSeller: FichaSeller | null;
 };
 
 export async function deleteContract(
@@ -688,6 +702,11 @@ export async function getRenewalPrefill(
     );
   }
 
+  const fichaSeller = await findRenewalSeller(
+    oldContract.id,
+    oldContract.company_id
+  );
+
   const baseNotes = (oldContract.notes ?? "").trim();
 
   const prefillNotes = [
@@ -718,7 +737,9 @@ export async function getRenewalPrefill(
       endDate: newEndDate,
       firstDueDate: newStartDate,
       responsibleUserId:
+        fichaSeller?.id ??
         oldContract.responsible_user_id,
+      fichaSeller,
     },
   };
 }

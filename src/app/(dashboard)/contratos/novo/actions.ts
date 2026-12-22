@@ -32,6 +32,10 @@ import {
   snapshotContract,
 } from "@/app/lib/audit-changes";
 
+import {
+  findRenewalSeller,
+} from "@/app/lib/ficha-marks";
+
 const POTTENCIALIZA_COMPANY_ID =
   "9d08d74c-c5fe-48c9-b0c5-382cea273d99";
 
@@ -129,6 +133,15 @@ type CreateContractInput = {
    * contrário, é sempre quem está logado.
    */
   responsibleUserId?:
+    | string
+    | null;
+
+  /*
+   * Contrato de origem, quando é uma renovação: a ficha pode
+   * estar com um vendedor, que vira o responsável mesmo se
+   * outra pessoa der a baixa.
+   */
+  renewalOfContractId?:
     | string
     | null;
 };
@@ -285,6 +298,40 @@ async function saveNewContract(
 
     responsibleUserId =
       chosenResponsible.id;
+  }
+
+  /*
+   * Renovação dada baixa por quem não pode escolher o
+   * responsável: vale o vendedor que está com a ficha (o
+   * contrato de origem precisa ser do mesmo cliente e empresa).
+   */
+  if (
+    !canAssignResponsible &&
+    input.renewalOfContractId
+  ) {
+    const {
+      data: sourceContract,
+    } = await supabase
+      .from("contracts")
+      .select("id")
+      .eq(
+        "id",
+        input.renewalOfContractId
+      )
+      .eq("client_id", input.clientId)
+      .eq("company_id", input.companyId)
+      .maybeSingle();
+
+    const fichaSeller = sourceContract
+      ? await findRenewalSeller(
+          sourceContract.id,
+          input.companyId
+        )
+      : null;
+
+    if (fichaSeller) {
+      responsibleUserId = fichaSeller.id;
+    }
   }
 
   /*

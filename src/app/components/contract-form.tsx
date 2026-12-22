@@ -902,6 +902,19 @@ export default function ContractForm({
    * =====================================================
    */
 
+  /*
+   * Renovação cuja ficha está com outro vendedor, lançada por
+   * quem não escolhe o responsável: o servidor cria o contrato
+   * no nome de quem está com a ficha.
+   */
+  const otherFichaSeller =
+    !canAssignResponsible &&
+    renewal?.fichaSeller &&
+    renewal.fichaSeller.id !==
+      currentUser?.id
+      ? renewal.fichaSeller
+      : null;
+
   const currentSellerSetting =
     useMemo(
       () =>
@@ -1961,6 +1974,10 @@ export default function ContractForm({
             ? responsibleUserId ||
               null
             : null,
+
+        renewalOfContractId:
+          renewal?.sourceContractId ??
+          null,
       });
 
     if (
@@ -2223,7 +2240,9 @@ export default function ContractForm({
                 </select>
 
                 <p className="mt-1.5 text-xs text-slate-400">
-                  Por padrão é quem está cadastrando. Troque se estiver lançando um contrato vendido por outra pessoa.
+                  {renewal?.fichaSeller
+                    ? `A ficha de renovação está com ${renewal.fichaSeller.name}: a renovação e a comissão vão para o responsável escolhido aqui.`
+                    : "Por padrão é quem está cadastrando. Troque se estiver lançando um contrato vendido por outra pessoa."}
                 </p>
               </Field>
             )}
@@ -2430,6 +2449,16 @@ export default function ContractForm({
                 <p className="mt-3 text-sm text-slate-500">
                   Carregando usuário...
                 </p>
+              ) : otherFichaSeller ? (
+                <>
+                  <p className="mt-3 text-sm font-semibold text-slate-900">
+                    {otherFichaSeller.name}
+                  </p>
+
+                  <p className="mt-1 text-xs leading-5 text-slate-500">
+                    Está com a ficha desta renovação.
+                  </p>
+                </>
               ) : currentUser ? (
                 <>
                   <p className="mt-3 text-sm font-semibold text-slate-900">
@@ -2470,7 +2499,13 @@ export default function ContractForm({
                 </p>
               </div>
 
-              {!companyId ? (
+              {otherFichaSeller ? (
+                <p className="mt-3 text-sm leading-5 text-slate-600">
+                  A comissão desta renovação vai para{" "}
+                  {otherFichaSeller.name}, com o percentual
+                  configurado no cadastro.
+                </p>
+              ) : !companyId ? (
                 <p className="mt-3 text-sm text-slate-500">
                   Selecione uma empresa para verificar sua comissão.
                 </p>

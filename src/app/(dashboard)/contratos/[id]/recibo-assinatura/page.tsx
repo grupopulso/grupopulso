@@ -6,6 +6,11 @@ import {
   requireModulePermission,
 } from "@/app/lib/permissions";
 
+import {
+  loadFichaMarks,
+  loadFichaSellers,
+} from "@/app/lib/ficha-marks";
+
 import FichaForm from "./ficha-form";
 
 type PageProps = {
@@ -146,9 +151,20 @@ export default async function ReciboAssinaturaPage({
     addresses[0] ??
     null;
 
-  let vendorName = "";
+  /*
+   * Vendedor da ficha: quem vai fazer a renovação; sem ninguém
+   * marcado ainda, o responsável do contrato.
+   */
+  const [{ assignments }, sellers] = await Promise.all([
+    loadFichaMarks(contract.id),
+    loadFichaSellers(contract.company_id),
+  ]);
 
-  if (contract.responsible_user_id) {
+  const assignment = assignments.get(contract.id) ?? null;
+
+  let vendorName = assignment?.sellerName ?? "";
+
+  if (!assignment && contract.responsible_user_id) {
     const { data: profile } = await supabase
       .from("user_profiles")
       .select("name")
@@ -195,6 +211,8 @@ export default async function ReciboAssinaturaPage({
 
       <FichaForm
         contractId={contract.id}
+        sellers={sellers}
+        assignment={assignment}
         initial={{
           isRenewal,
           start: formatDate(contract.start_date),
