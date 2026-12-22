@@ -17,7 +17,7 @@ import {
 } from "@/app/lib/permissions";
 
 import {
-  clientLogChanges,
+  logChanges,
   loadLogClientNames,
   logMatchesSearch,
 } from "@/app/lib/audit-search";
@@ -636,7 +636,7 @@ function LogDetails({
   clientName: string | undefined;
 }) {
   const changes =
-    clientLogChanges(log);
+    logChanges(log);
 
   const showClient =
     clientName &&

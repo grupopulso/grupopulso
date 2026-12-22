@@ -6,7 +6,17 @@ import { createAdminClient } from "@/app/lib/supabase/admin";
 import { fetchAllRows } from "@/app/lib/fetch-all";
 
 import {
+  type AuditFields,
+  diffFields,
+  formatAuditMoney,
+  listFields,
+  loadUserName,
+  recordAudit,
+} from "@/app/lib/audit-changes";
+
+import {
   isSameLead,
+  kindLabel,
   statusLabel,
 } from "./status";
 import {
@@ -66,6 +76,44 @@ function validateLead(input: LeadInput) {
   }
 
   return null;
+}
+
+type LeadRow = {
+  client_name: string;
+  seller_user_id: string | null;
+  value: number | string | null;
+  size: string | null;
+  status: string;
+  billing_note: string | null;
+  kind?: string | null;
+};
+
+// Linha do caderno em texto, pra auditoria.
+async function leadAuditFields(
+  lead: LeadRow
+): Promise<AuditFields> {
+  return {
+    Cliente: lead.client_name,
+    Vendedor: await loadUserName(lead.seller_user_id),
+    Situação: statusLabel(lead.status),
+    Valor: formatAuditMoney(lead.value),
+    Tamanho: lead.size ?? "",
+    Tipo: lead.kind ? kindLabel(lead.kind) : "",
+    Observações: lead.billing_note ?? "",
+  };
+}
+
+async function loadListName(
+  adminDb: ReturnType<typeof createAdminClient>,
+  listId: string
+) {
+  const { data } = await adminDb
+    .from("prospecting_lists")
+    .select("name")
+    .eq("id", listId)
+    .maybeSingle();
+
+  return data?.name?.trim() ?? "";
 }
 
 /*
@@ -133,7 +181,7 @@ export async function createProspectingLead(
   | { success: true; leadId: string }
   | Failure
 > {
-  await requireModulePermission(
+  const access = await requireModulePermission(
     "prospecting",
     "create"
   );
@@ -191,7 +239,7 @@ export async function createProspectingLead(
           ? { kind: input.kind }
           : {}),
       })
-      .select("id")
+      .select("*")
       .single();
 
   if (error || !data) {
@@ -208,6 +256,21 @@ export async function createProspectingLead(
     };
   }
 
+  await recordAudit({
+    userId: access.user.id,
+    module: "prospecting",
+    action: "create",
+    entityType: "prospecting_lead",
+    entityId: data.id,
+    description: `Prospecção: ${data.client_name} adicionado ao caderno "${await loadListName(
+      adminDb,
+      input.listId
+    )}".`,
+    changes: listFields(
+      await leadAuditFields(data as LeadRow)
+    ),
+  });
+
   revalidatePath(
     `/prospeccao/${input.companyId}/${input.listId}`
   );
@@ -222,7 +285,7 @@ export async function updateProspectingLead(
   leadId: string,
   input: LeadInput
 ): Promise<{ success: true } | Failure> {
-  await requireModulePermission(
+  const access = await requireModulePermission(
     "prospecting",
     "edit"
   );
@@ -254,10 +317,7 @@ export async function updateProspectingLead(
     .eq("list_id", input.listId)
     .maybeSingle();
 
-  const currentLead = current as {
-    client_name: string;
-    kind?: string | null;
-  } | null;
+  const currentLead = current as LeadRow | null;
 
   const nameOrKindChanged =
     !currentLead ||
@@ -296,7 +356,7 @@ export async function updateProspectingLead(
     }
   }
 
-  const { error } = await adminDb
+  const { data: updated, error } = await adminDb
     .from("prospecting_leads")
     .update({
       client_name:
@@ -317,13 +377,39 @@ export async function updateProspectingLead(
         new Date().toISOString(),
     })
     .eq("id", leadId)
-    .eq("list_id", input.listId);
+    .eq("list_id", input.listId)
+    .select("*")
+    .maybeSingle();
 
   if (error) {
     return {
       success: false,
       error: error.message,
     };
+  }
+
+  if (currentLead && updated) {
+    const [before, after] = await Promise.all([
+      leadAuditFields(currentLead),
+      leadAuditFields(updated as LeadRow),
+    ]);
+
+    const changes = diffFields(before, after);
+
+    if (changes.length > 0) {
+      await recordAudit({
+        userId: access.user.id,
+        module: "prospecting",
+        action: "update",
+        entityType: "prospecting_lead",
+        entityId: leadId,
+        description: `Prospecção: ${after.Cliente} alterado no caderno "${await loadListName(
+          adminDb,
+          input.listId
+        )}".`,
+        changes,
+      });
+    }
   }
 
   revalidatePath(
@@ -338,7 +424,7 @@ export async function deleteProspectingLead(
   listId: string,
   leadId: string
 ): Promise<{ success: true } | Failure> {
-  await requireModulePermission(
+  const access = await requireModulePermission(
     "prospecting",
     "delete"
   );
@@ -347,17 +433,36 @@ export async function deleteProspectingLead(
 
   const adminDb = createAdminClient();
 
-  const { error } = await adminDb
+  const { data: deleted, error } = await adminDb
     .from("prospecting_leads")
     .delete()
     .eq("id", leadId)
-    .eq("list_id", listId);
+    .eq("list_id", listId)
+    .select("*")
+    .maybeSingle();
 
   if (error) {
     return {
       success: false,
       error: error.message,
     };
+  }
+
+  if (deleted) {
+    await recordAudit({
+      userId: access.user.id,
+      module: "prospecting",
+      action: "delete",
+      entityType: "prospecting_lead",
+      entityId: leadId,
+      description: `Prospecção: ${deleted.client_name} excluído do caderno "${await loadListName(
+        adminDb,
+        listId
+      )}".`,
+      changes: listFields(
+        await leadAuditFields(deleted as LeadRow)
+      ),
+    });
   }
 
   revalidatePath(
@@ -401,7 +506,7 @@ export async function bulkClearProspectingLeads(
 ): Promise<
   { success: true; count: number } | Failure
 > {
-  await requireModulePermission(
+  const access = await requireModulePermission(
     "prospecting",
     "edit"
   );
@@ -436,14 +541,49 @@ export async function bulkClearProspectingLeads(
 
   const adminDb = createAdminClient();
 
+  const clearedColumns = [
+    fields.seller && "Vendedor",
+    fields.value && "Valor",
+    fields.size && "Tamanho",
+    fields.status && "Situação",
+    fields.billingNote && "Observações",
+  ].filter(Boolean);
+
+  let clearedCount = 0;
+
+  // Também chamado se parar no meio: conta só o que foi limpo.
+  const recordClear = async () => {
+    if (clearedCount === 0) return;
+
+    await recordAudit({
+      userId: access.user.id,
+      module: "prospecting",
+      action: "update",
+      entityType: "prospecting_list",
+      entityId: listId,
+      description: `Prospecção: colunas limpas em ${clearedCount} cliente(s) do caderno "${await loadListName(
+        adminDb,
+        listId
+      )}".`,
+      changes: [
+        `Colunas apagadas: ${clearedColumns.join(", ")}`,
+      ],
+    });
+  };
+
   for (const part of chunk(ids, BULK_CHUNK)) {
-    const { error } = await adminDb
+    const { data: cleared, error } = await adminDb
       .from("prospecting_leads")
       .update(update)
       .eq("list_id", listId)
-      .in("id", part);
+      .in("id", part)
+      .select("id");
+
+    clearedCount += cleared?.length ?? 0;
 
     if (error) {
+      await recordClear();
+
       revalidatePath(
         `/prospeccao/${companyId}/${listId}`
       );
@@ -454,6 +594,8 @@ export async function bulkClearProspectingLeads(
       };
     }
   }
+
+  await recordClear();
 
   revalidatePath(
     `/prospeccao/${companyId}/${listId}`

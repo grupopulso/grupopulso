@@ -124,6 +124,8 @@ export function logMatchesSearch(
       clientName,
       asRecord(log.old_data)?.name,
       asRecord(log.new_data)?.name,
+      // Nome antigo de quem foi renomeado, vendedor, etc.
+      ...(logChanges(log) ?? []),
     ]
       .filter((part) => typeof part === "string")
       .join(" ")
@@ -162,13 +164,21 @@ function fieldValue(
 }
 
 /*
- * O que foi preenchido (cadastro) ou mudou (alteração) num
- * registro de cliente. null = registro que não é de cliente.
+ * O que foi preenchido (cadastro) ou mudou (alteração). Contrato
+ * e prospecção já gravam a lista pronta (lib/audit-changes); a
+ * de cliente é montada aqui. null = registro sem esse detalhe.
  */
-export function clientLogChanges(
-  log: SearchableLog & { action: string }
+export function logChanges(
+  log: SearchableLog
 ) {
   const next = asRecord(log.new_data);
+
+  if (Array.isArray(next?.changes)) {
+    return next.changes.filter(
+      (change): change is string =>
+        typeof change === "string"
+    );
+  }
 
   if (log.entity_type !== "client" || !next) return null;
 

@@ -26,6 +26,12 @@ import {
   addStopsInGeographicOrder,
 } from "@/app/lib/delivery-route";
 
+import {
+  listFields,
+  recordAudit,
+  snapshotContract,
+} from "@/app/lib/audit-changes";
+
 const POTTENCIALIZA_COMPANY_ID =
   "9d08d74c-c5fe-48c9-b0c5-382cea273d99";
 
@@ -134,6 +140,47 @@ type CreateContractInput = {
  */
 
 export async function createContract(
+  input:
+    CreateContractInput
+) {
+  const access =
+    await requireModulePermission(
+      "contracts",
+      "create"
+    );
+
+  const result =
+    await saveNewContract(input);
+
+  if (
+    result.success &&
+    result.contractId
+  ) {
+    const created =
+      await snapshotContract(
+        result.contractId
+      );
+
+    await recordAudit({
+      userId: access.user.id,
+      module: "contracts",
+      action: "create",
+      entityType: "contract",
+      entityId: result.contractId,
+      description: `${
+        created?.label ??
+        `Contrato "${input.title.trim()}"`
+      } foi cadastrado.`,
+      changes: created
+        ? listFields(created.fields)
+        : undefined,
+    });
+  }
+
+  return result;
+}
+
+async function saveNewContract(
   input:
     CreateContractInput
 ) {

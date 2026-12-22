@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 
 import { createAdminClient } from "@/app/lib/supabase/admin";
 import { fetchAllRows } from "@/app/lib/fetch-all";
+import { recordAudit } from "@/app/lib/audit-changes";
 import {
   requireCompanyAccess,
   requireModulePermission,
@@ -69,6 +70,15 @@ export async function createProspectingList(input: {
     };
   }
 
+  await recordAudit({
+    userId: access.user.id,
+    module: "prospecting",
+    action: "create",
+    entityType: "prospecting_list",
+    entityId: data.id,
+    description: `Prospecção: caderno "${name}" criado.`,
+  });
+
   revalidatePath(
     `/prospeccao/${input.companyId}`
   );
@@ -83,7 +93,7 @@ export async function deleteProspectingList(
   companyId: string,
   listId: string
 ): Promise<{ success: true } | Failure> {
-  await requireModulePermission(
+  const access = await requireModulePermission(
     "prospecting",
     "delete"
   );
@@ -94,17 +104,38 @@ export async function deleteProspectingList(
 
   const adminDb = createAdminClient();
 
-  const { error } = await adminDb
+  // Os clientes do caderno vão junto: guarda quantos eram.
+  const { count: leadCount } = await adminDb
+    .from("prospecting_leads")
+    .select("id", { count: "exact", head: true })
+    .eq("list_id", listId);
+
+  const { data: deleted, error } = await adminDb
     .from("prospecting_lists")
     .delete()
     .eq("id", listId)
-    .eq("company_id", companyId);
+    .eq("company_id", companyId)
+    .select("name")
+    .maybeSingle();
 
   if (error) {
     return {
       success: false,
       error: error.message,
     };
+  }
+
+  if (deleted) {
+    await recordAudit({
+      userId: access.user.id,
+      module: "prospecting",
+      action: "delete",
+      entityType: "prospecting_list",
+      entityId: listId,
+      description: `Prospecção: caderno "${deleted.name}" excluído com ${
+        leadCount ?? 0
+      } cliente(s).`,
+    });
   }
 
   revalidatePath(
@@ -152,7 +183,7 @@ export async function duplicateProspectingList(input: {
 
   const { data: source } = await adminDb
     .from("prospecting_lists")
-    .select("id")
+    .select("id, name")
     .eq("id", input.listId)
     .eq("company_id", input.companyId)
     .maybeSingle();
@@ -272,6 +303,15 @@ export async function duplicateProspectingList(input: {
       };
     }
   }
+
+  await recordAudit({
+    userId: access.user.id,
+    module: "prospecting",
+    action: "create",
+    entityType: "prospecting_list",
+    entityId: list.id,
+    description: `Prospecção: caderno "${name}" criado como cópia de "${source.name}", com ${rows.length} cliente(s).`,
+  });
 
   revalidatePath(
     `/prospeccao/${input.companyId}`

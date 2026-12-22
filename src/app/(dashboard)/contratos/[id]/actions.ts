@@ -27,6 +27,12 @@ import {
   createAuditLog,
 } from "@/app/lib/audit";
 
+import {
+  listFields,
+  recordAudit,
+  snapshotContract,
+} from "@/app/lib/audit-changes";
+
 export type RenewalPrefill = {
   sourceContractId: string;
   clientId: string;
@@ -48,10 +54,11 @@ export type RenewalPrefill = {
 export async function deleteContract(
   contractId: string
 ) {
-  await requireModulePermission(
-    "contracts",
-    "delete"
-  );
+  const access =
+    await requireModulePermission(
+      "contracts",
+      "delete"
+    );
 
   const supabase =
     await createClient();
@@ -209,7 +216,13 @@ export async function deleteContract(
    * Excluir contrato.
    */
 
+  const deletedContract =
+    await snapshotContract(
+      contractId
+    );
+
   const {
+    data: deletedRows,
     error:
       contractError,
   } = await supabase
@@ -220,7 +233,8 @@ export async function deleteContract(
     .eq(
       "id",
       contractId
-    );
+    )
+    .select("id");
 
   if (
     contractError
@@ -230,6 +244,26 @@ export async function deleteContract(
       error:
         contractError.message,
     };
+  }
+
+  // Só registra se o banco excluiu mesmo.
+  if (deletedRows?.length) {
+    await recordAudit({
+      userId: access.user.id,
+      module: "contracts",
+      action: "delete",
+      entityType: "contract",
+      entityId: contractId,
+      description: `${
+        deletedContract?.label ??
+        "Contrato"
+      } foi excluído.`,
+      changes: deletedContract
+        ? listFields(
+            deletedContract.fields
+          )
+        : undefined,
+    });
   }
 
   revalidatePath(

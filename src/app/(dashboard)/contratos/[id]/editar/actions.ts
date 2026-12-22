@@ -17,6 +17,12 @@ import {
   isValidDateOnly,
 } from "@/app/lib/date-utils";
 
+import {
+  diffContracts,
+  recordAudit,
+  snapshotContract,
+} from "@/app/lib/audit-changes";
+
 const POTTENCIALIZA_COMPANY_ID =
   "9d08d74c-c5fe-48c9-b0c5-382cea273d99";
 
@@ -206,7 +212,55 @@ function distributeAmount(
   );
 }
 
+/*
+ * Compara o contrato antes e depois de salvar e registra o que
+ * mudou. Compara mesmo quando o salvamento devolve erro: ele pode
+ * ter gravado uma parte (ex.: contrato salvo, TVs não).
+ */
 export async function updateContract(
+  input: UpdateContractInput
+) {
+  const access =
+    await requireModulePermission(
+      "contracts",
+      "edit"
+    );
+
+  const before =
+    await snapshotContract(
+      input.contractId
+    );
+
+  const result =
+    await saveContractChanges(input);
+
+  const after = before
+    ? await snapshotContract(
+        input.contractId
+      )
+    : null;
+
+  const changes =
+    before && after
+      ? diffContracts(before, after)
+      : [];
+
+  if (after && changes.length > 0) {
+    await recordAudit({
+      userId: access.user.id,
+      module: "contracts",
+      action: "update",
+      entityType: "contract",
+      entityId: input.contractId,
+      description: `${after.label} foi alterado.`,
+      changes,
+    });
+  }
+
+  return result;
+}
+
+async function saveContractChanges(
   input: UpdateContractInput
 ) {
   await requireModulePermission(
