@@ -6,12 +6,9 @@ import {
 
 import {
   BadgePercent,
-  CircleDollarSign,
-  Clock3,
   FileText,
   HandCoins,
   HelpCircle,
-  Hourglass,
   ShoppingCart,
   UserRound,
   WalletCards,
@@ -1071,19 +1068,6 @@ export default async function CommissionsPage({
       )
     );
 
-  const totalReleased =
-    roundMoney(
-      activeCommissions.reduce(
-        (
-          total,
-          commission
-        ) =>
-          total +
-          commission.amountReleased,
-        0
-      )
-    );
-
   const totalPaid =
     roundMoney(
       activeCommissions.reduce(
@@ -1097,46 +1081,26 @@ export default async function CommissionsPage({
       )
     );
 
-  const totalCommitted =
-    roundMoney(
-      activeCommissions.reduce(
-        (
+  /*
+   * Soma linha a linha: assim o adiantado numa comissão não
+   * esconde o que está liberado em outra.
+   */
+  const totalOwed =
+    activeCommissions.reduce(
+      (
+        total,
+        commission
+      ) =>
+        addOwed(
           total,
-          commission
-        ) => {
-          const payments =
+          calculateOwed(
+            commission,
             getCommissionPayments(
               commission
-            );
-
-          return (
-            total +
-            calculateCommitted(
-              payments
             )
-          );
-        },
-        0
-      )
-    );
-
-  const totalAvailable =
-    Math.max(
-      roundMoney(
-        totalReleased -
-          totalPaid -
-          totalCommitted
-      ),
-      0
-    );
-
-  const totalPendingRelease =
-    Math.max(
-      roundMoney(
-        totalExpected -
-          totalReleased
-      ),
-      0
+          )
+        ),
+      NOTHING_OWED
     );
 
   /*
@@ -1160,14 +1124,11 @@ export default async function CommissionsPage({
         expected:
           number;
 
-        released:
-          number;
-
         paid:
           number;
 
-        committed:
-          number;
+        owed:
+          Owed;
       }
     >();
 
@@ -1194,14 +1155,11 @@ export default async function CommissionsPage({
         expected:
           0,
 
-        released:
-          0,
-
         paid:
           0,
 
-        committed:
-          0,
+        owed:
+          NOTHING_OWED,
       };
 
     const originKey =
@@ -1232,29 +1190,21 @@ export default async function CommissionsPage({
           commission.amount
       );
 
-    current.released =
-      roundMoney(
-        current.released +
-          commission.amountReleased
-      );
-
     current.paid =
       roundMoney(
         current.paid +
           commission.amountPaid
       );
 
-    const payments =
-      getCommissionPayments(
-        commission
-      );
-
-    current.committed =
-      roundMoney(
-        current.committed +
-          calculateCommitted(
-            payments
+    current.owed =
+      addOwed(
+        current.owed,
+        calculateOwed(
+          commission,
+          getCommissionPayments(
+            commission
           )
+        )
       );
 
     beneficiaryMap.set(
@@ -1282,25 +1232,6 @@ export default async function CommissionsPage({
             name:
               profile?.name ??
               "Usuário",
-
-            available:
-              Math.max(
-                roundMoney(
-                  item.released -
-                    item.paid -
-                    item.committed
-                ),
-                0
-              ),
-
-            pendingRelease:
-              Math.max(
-                roundMoney(
-                  item.expected -
-                    item.released
-                ),
-                0
-              ),
           };
         }
       )
@@ -1356,20 +1287,14 @@ export default async function CommissionsPage({
                 commission
               );
 
-            const committed =
-              calculateCommitted(
-                payments
-              );
-
-            const available =
-              Math.max(
-                roundMoney(
-                  commission.amountReleased -
-                    commission.amountPaid -
-                    committed
-                ),
-                0
-              );
+            const {
+              committed,
+              available,
+              waiting,
+            } = calculateOwed(
+              commission,
+              payments
+            );
 
             /*
              * Pagamentos já gerados e ainda em aberto ("Em
@@ -1396,16 +1321,7 @@ export default async function CommissionsPage({
              * O que falta pagar e ainda não foi liberado (cliente
              * não pagou): só entra se o usuário escolher antecipar.
              */
-            const advance =
-              Math.max(
-                roundMoney(
-                  commission.amount -
-                    commission.amountPaid -
-                    committed -
-                    available
-                ),
-                0
-              );
+            const advance = waiting;
 
             if (
               available <= 0 &&
@@ -1609,7 +1525,7 @@ export default async function CommissionsPage({
 
         {/* INDICADORES */}
 
-        <div className="mt-8 grid gap-4 sm:grid-cols-2 xl:grid-cols-4 2xl:grid-cols-7">
+        <div className="mt-8 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
           <SummaryCard
             icon={
               ShoppingCart
@@ -1632,26 +1548,6 @@ export default async function CommissionsPage({
 
           <SummaryCard
             icon={
-              WalletCards
-            }
-            label="Liberada"
-            value={formatCurrency(
-              totalReleased
-            )}
-          />
-
-          <SummaryCard
-            icon={
-              Hourglass
-            }
-            label="Em pagamento"
-            value={formatCurrency(
-              totalCommitted
-            )}
-          />
-
-          <SummaryCard
-            icon={
               HandCoins
             }
             label="Paga"
@@ -1662,22 +1558,17 @@ export default async function CommissionsPage({
 
           <SummaryCard
             icon={
-              CircleDollarSign
+              WalletCards
             }
-            label="Disponível"
+            label="Falta pagar"
             value={formatCurrency(
-              totalAvailable
+              totalOwed.total
             )}
-          />
-
-          <SummaryCard
-            icon={
-              Clock3
+            detail={
+              <OwedDetail
+                owed={totalOwed}
+              />
             }
-            label="A liberar"
-            value={formatCurrency(
-              totalPendingRelease
-            )}
           />
         </div>
 
@@ -1716,23 +1607,11 @@ export default async function CommissionsPage({
                     </TableHeader>
 
                     <TableHeader>
-                      Liberada
-                    </TableHeader>
-
-                    <TableHeader>
-                      Em pagamento
-                    </TableHeader>
-
-                    <TableHeader>
                       Paga
                     </TableHeader>
 
                     <TableHeader>
-                      Disponível
-                    </TableHeader>
-
-                    <TableHeader>
-                      A liberar
+                      Falta pagar
                     </TableHeader>
                   </tr>
                 </thead>
@@ -1772,35 +1651,15 @@ export default async function CommissionsPage({
                           )}
                         </td>
 
-                        <td className="px-6 py-4 text-sm font-semibold text-blue-700">
-                          {formatCurrency(
-                            item.released
-                          )}
-                        </td>
-
-                        <td className="px-6 py-4 text-sm font-semibold text-amber-700">
-                          {formatCurrency(
-                            item.committed
-                          )}
-                        </td>
-
                         <td className="px-6 py-4 text-sm font-semibold text-emerald-700">
                           {formatCurrency(
                             item.paid
                           )}
                         </td>
 
-                        <td className="px-6 py-4 text-sm font-semibold text-[#15704f]">
-                          {formatCurrency(
-                            item.available
-                          )}
-                        </td>
-
-                        <td className="px-6 py-4 text-sm">
-                          {formatCurrency(
-                            item.pendingRelease
-                          )}
-                        </td>
+                        <OwedCell
+                          owed={item.owed}
+                        />
                       </tr>
                     )
                   )}
@@ -1870,23 +1729,11 @@ export default async function CommissionsPage({
                     </TableHeader>
 
                     <TableHeader>
-                      Liberada
-                    </TableHeader>
-
-                    <TableHeader>
-                      Em pagamento
-                    </TableHeader>
-
-                    <TableHeader>
                       Paga
                     </TableHeader>
 
                     <TableHeader>
-                      Disponível
-                    </TableHeader>
-
-                    <TableHeader>
-                      A liberar
+                      Falta pagar
                     </TableHeader>
 
                     <TableHeader>
@@ -1915,28 +1762,10 @@ export default async function CommissionsPage({
                           commission
                         );
 
-                      const committed =
-                        calculateCommitted(
+                      const owed =
+                        calculateOwed(
+                          commission,
                           payments
-                        );
-
-                      const available =
-                        Math.max(
-                          roundMoney(
-                            commission.amountReleased -
-                              commission.amountPaid -
-                              committed
-                          ),
-                          0
-                        );
-
-                      const pendingRelease =
-                        Math.max(
-                          roundMoney(
-                            commission.amount -
-                              commission.amountReleased
-                          ),
-                          0
                         );
 
                       const batchItem =
@@ -2021,35 +1850,15 @@ export default async function CommissionsPage({
                             )}
                           </td>
 
-                          <td className="px-6 py-4 text-sm font-semibold text-blue-700">
-                            {formatCurrency(
-                              commission.amountReleased
-                            )}
-                          </td>
-
-                          <td className="px-6 py-4 text-sm font-semibold text-amber-700">
-                            {formatCurrency(
-                              committed
-                            )}
-                          </td>
-
                           <td className="px-6 py-4 text-sm font-semibold text-emerald-700">
                             {formatCurrency(
                               commission.amountPaid
                             )}
                           </td>
 
-                          <td className="px-6 py-4 text-sm font-semibold text-[#15704f]">
-                            {formatCurrency(
-                              available
-                            )}
-                          </td>
-
-                          <td className="px-6 py-4 text-sm">
-                            {formatCurrency(
-                              pendingRelease
-                            )}
-                          </td>
+                          <OwedCell
+                            owed={owed}
+                          />
 
                           <td className="px-6 py-4">
                             <CommissionStatusBadge
@@ -2073,7 +1882,7 @@ export default async function CommissionsPage({
                               {canManageCommissions &&
                                 commission.status !==
                                   "cancelled" &&
-                                available >
+                                owed.available >
                                   0 && (
                                   <PayCommissionButton
                                     commissionId={
@@ -2083,7 +1892,7 @@ export default async function CommissionsPage({
                                       commission.originType
                                     }
                                     availableAmount={
-                                      available
+                                      owed.available
                                     }
                                   />
                                 )}
@@ -2280,20 +2089,11 @@ const HINTS: Record<string, string> = {
   Prevista:
     "Total de comissão que a pessoa vai receber quando os clientes pagarem tudo (valor da venda ou contrato × porcentagem).",
 
-  Liberada:
-    "Parte da comissão já liberada porque o cliente já pagou. Ela vai sendo liberada proporcionalmente, conforme os pagamentos dos clientes entram.",
-
-  "Em pagamento":
-    "Parte que já foi pedida para pagar (a despesa da comissão foi gerada) mas ainda não foi paga.",
-
   Paga:
     "Parte da comissão que já foi efetivamente paga ao beneficiário.",
 
-  Disponível:
-    "O que já pode ser pago agora: Liberada − Paga − Em pagamento.",
-
-  "A liberar":
-    "O que ainda depende de o cliente pagar: Prevista − Liberada.",
+  "Falta pagar":
+    "Quanto ainda se deve de comissão: Prevista − Paga. Embaixo, a situação desse valor: \"em pagamento\" já está em Contas a pagar, \"liberado\" o cliente já pagou e dá para pagar agora, \"aguardando o cliente\" depende de o cliente pagar (ou de antecipar).",
 
   Beneficiário:
     "Pessoa que recebe a comissão (o vendedor ou quem tem regra de repasse sobre ele).",
@@ -2311,13 +2111,14 @@ const HINTS: Record<string, string> = {
     "Situação da comissão: Pendente (nada liberado ainda), Liberada ou Liberada parcialmente (o cliente já pagou tudo ou parte), Paga ou Paga parcialmente, ou Cancelada.",
 
   Ação:
-    "\"Pagar\" gera a despesa com o valor disponível. \"Ver venda\" / \"Ver contrato\" abre a origem da comissão.",
+    "\"Pagar\" gera a despesa com o valor liberado. \"Ver venda\" / \"Ver contrato\" abre a origem da comissão.",
 };
 
 function SummaryCard({
   icon: Icon,
   label,
   value,
+  detail,
 }: {
   icon:
     React.ElementType;
@@ -2325,6 +2126,9 @@ function SummaryCard({
   label: string;
 
   value: string;
+
+  detail?:
+    React.ReactNode;
 }) {
   return (
     <div
@@ -2354,6 +2158,8 @@ function SummaryCard({
       <p className="mt-1 text-xl font-semibold tracking-tight text-slate-900">
         {value}
       </p>
+
+      {detail}
     </div>
   );
 }
@@ -2406,6 +2212,149 @@ function EmptyState({
         {text}
       </p>
     </div>
+  );
+}
+
+/*
+ * =====================================================
+ * FALTA PAGAR
+ * =====================================================
+ */
+
+type Owed = {
+  /* Prevista − Paga; é a soma dos três abaixo */
+  total: number;
+
+  /* já virou conta a pagar, ainda sem baixa */
+  committed: number;
+
+  /* o cliente já pagou: dá para pagar agora */
+  available: number;
+
+  /* o cliente ainda não pagou */
+  waiting: number;
+};
+
+const NOTHING_OWED: Owed = {
+  total: 0,
+  committed: 0,
+  available: 0,
+  waiting: 0,
+};
+
+function calculateOwed(
+  commission: UnifiedCommission,
+  payments: CommissionPayment[]
+): Owed {
+  if (
+    commission.status ===
+    "cancelled"
+  ) {
+    return NOTHING_OWED;
+  }
+
+  const committed =
+    calculateCommitted(payments);
+
+  const available = Math.max(
+    roundMoney(
+      commission.amountReleased -
+        commission.amountPaid -
+        committed
+    ),
+    0
+  );
+
+  return {
+    total: Math.max(
+      roundMoney(
+        commission.amount -
+          commission.amountPaid
+      ),
+      0
+    ),
+    committed,
+    available,
+    waiting: Math.max(
+      roundMoney(
+        commission.amount -
+          commission.amountPaid -
+          committed -
+          available
+      ),
+      0
+    ),
+  };
+}
+
+function addOwed(
+  a: Owed,
+  b: Owed
+): Owed {
+  return {
+    total: roundMoney(
+      a.total + b.total
+    ),
+    committed: roundMoney(
+      a.committed + b.committed
+    ),
+    available: roundMoney(
+      a.available + b.available
+    ),
+    waiting: roundMoney(
+      a.waiting + b.waiting
+    ),
+  };
+}
+
+function OwedDetail({
+  owed,
+}: {
+  owed: Owed;
+}) {
+  return (
+    <>
+      {owed.available > 0 && (
+        <span className="mt-1 block whitespace-nowrap text-xs font-normal text-blue-700">
+          {formatCurrency(owed.available)}{" "}
+          liberado
+        </span>
+      )}
+
+      {owed.committed > 0 && (
+        <span className="mt-1 block whitespace-nowrap text-xs font-normal text-amber-700">
+          {formatCurrency(owed.committed)} em
+          pagamento
+        </span>
+      )}
+
+      {owed.waiting > 0 && (
+        <span className="mt-1 block whitespace-nowrap text-xs font-normal text-slate-500">
+          {formatCurrency(owed.waiting)}{" "}
+          aguardando o cliente
+        </span>
+      )}
+    </>
+  );
+}
+
+function OwedCell({
+  owed,
+}: {
+  owed: Owed;
+}) {
+  return (
+    <td
+      className={`px-6 py-4 text-sm font-semibold ${
+        owed.total > 0
+          ? "text-red-700"
+          : "text-slate-400"
+      }`}
+    >
+      {formatCurrency(owed.total)}
+
+      <OwedDetail owed={owed} />
+    </td>
   );
 }
 

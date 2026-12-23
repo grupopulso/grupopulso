@@ -207,11 +207,14 @@ export function CommissionBatchBar() {
               ? "comissão selecionada"
               : "comissões selecionadas"}
           </strong>{" "}
-          · {formatCurrency(total)} liberado
+          · falta pagar{" "}
+          {formatCurrency(total + advanceTotal)}
           {advanceTotal > 0 && (
             <span className="text-slate-500">
               {" "}
-              + {formatCurrency(advanceTotal)} a liberar
+              ({formatCurrency(total)} liberado +{" "}
+              {formatCurrency(advanceTotal)} aguardando o
+              cliente)
             </span>
           )}
         </p>
