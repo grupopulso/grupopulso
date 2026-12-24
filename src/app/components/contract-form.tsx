@@ -4,6 +4,7 @@ import {
   FormEvent,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 
@@ -39,6 +40,13 @@ import {
   linkRenewalContracts,
   type RenewalPrefill,
 } from "@/app/(dashboard)/contratos/[id]/actions";
+
+import {
+  ContractValueFields,
+  InstallmentsMismatch,
+  parseMoney,
+  useContractValue,
+} from "@/app/components/contract-value";
 
 import {
   buildDueDates,
@@ -390,39 +398,6 @@ export default function ContractForm({
     );
 
   const [
-    value,
-    setValue,
-  ] =
-    useState(
-      renewal
-        ? formatMoneyInput(
-            renewal.value
-          )
-        : ""
-    );
-
-  /*
-   * Quem digita é o valor da PARCELA - o valor total é
-   * calculado automaticamente (parcela × quantidade), em vez
-   * de pedir o total e dividir (pedido do cliente em 28/09).
-   */
-  const [
-    installmentAmount,
-    setInstallmentAmount,
-  ] =
-    useState(
-      renewal
-        ? formatMoneyInput(
-            roundMoney(
-              renewal.value /
-                (renewal.installments ??
-                  1)
-            )
-          )
-        : ""
-    );
-
-  const [
     billingFrequency,
     setBillingFrequency,
   ] =
@@ -456,6 +431,32 @@ export default function ContractForm({
     useState(
       renewal?.installments ?? 1
     );
+
+  const {
+    value,
+    installmentAmount,
+    basis: valueBasis,
+    setTotal: setValue,
+    setInstallmentAmount,
+  } = useContractValue(
+    renewal
+      ? {
+          value: renewal.value,
+          installments:
+            renewal.installments ?? 1,
+          billingFrequency:
+            renewal.billingFrequency ?? "",
+        }
+      : null,
+    installments
+  );
+
+  /*
+   * Ligado quando o total passa a ser a soma das parcelas
+   * ajustadas na mão: aí elas não são divididas de novo.
+   */
+  const keepInstallmentValues =
+    useRef(false);
 
   const [
     intervalDays,
@@ -1056,7 +1057,12 @@ export default function ContractForm({
           product.default_price !==
           null
         ) {
-          setValue(
+          const setPrice =
+            product.billing_frequency === "monthly"
+              ? setInstallmentAmount
+              : setValue;
+
+          setPrice(
             formatMoneyInput(
               Number(
                 product.default_price
@@ -1078,6 +1084,8 @@ export default function ContractForm({
       availableProducts,
       productId,
       renewalLocked,
+      setInstallmentAmount,
+      setValue,
     ]
   );
 
@@ -1224,7 +1232,12 @@ export default function ContractForm({
       product.default_price !==
       null
     ) {
-      setValue(
+      const setPrice =
+        product.billing_frequency === "monthly"
+          ? setInstallmentAmount
+          : setValue;
+
+      setPrice(
         formatMoneyInput(
           Number(
             product.default_price
@@ -1312,6 +1325,12 @@ export default function ContractForm({
 
   useEffect(
     () => {
+      if (keepInstallmentValues.current) {
+        keepInstallmentValues.current = false;
+
+        return;
+      }
+
       if (
         !Number.isFinite(
           numericValue
@@ -2309,53 +2328,20 @@ export default function ContractForm({
 
             {/* VALOR */}
 
-            <Field label="Valor da parcela">
-              <input
-                value={
-                  courtesy
-                    ? "0,00 (cortesia)"
-                    : installmentAmount
+            <div>
+              <ContractValueFields
+                value={value}
+                installmentAmount={
+                  installmentAmount
                 }
-                onChange={(
-                  event
-                ) => {
-                  const text =
-                    event.target
-                      .value;
-
-                  setInstallmentAmount(
-                    text
-                  );
-
-                  setValue(
-                    formatMoneyInput(
-                      roundMoney(
-                        parseMoney(
-                          text
-                        ) *
-                          installments
-                      )
-                    )
-                  );
-                }}
-                placeholder="0,00"
-                inputMode="decimal"
-                required={!courtesy}
-                disabled={courtesy}
-                className="input disabled:bg-slate-50 disabled:text-slate-400"
+                basis={valueBasis}
+                installments={installments}
+                courtesy={courtesy}
+                onTotalChange={setValue}
+                onInstallmentChange={
+                  setInstallmentAmount
+                }
               />
-
-              {!courtesy && (
-                <p className="mt-2 text-sm text-slate-500">
-                  Valor total do contrato:{" "}
-                  <strong className="text-slate-800">
-                    {formatCurrency(
-                      numericValue
-                    )}
-                  </strong>{" "}
-                  ({installments}x)
-                </p>
-              )}
 
               <label className="mt-2 flex cursor-pointer items-center gap-2 text-sm text-slate-600">
                 <input
@@ -2370,7 +2356,7 @@ export default function ContractForm({
                 />
                 Cortesia — o cliente ganha (sem cobrança, sem parcelas, sem comissão)
               </label>
-            </Field>
+            </div>
 
             {/* PERIODICIDADE */}
 
@@ -2880,26 +2866,6 @@ export default function ContractForm({
                   setInstallments(
                     nextInstallments
                   );
-
-                  const parsedInstallmentAmount =
-                    parseMoney(
-                      installmentAmount
-                    );
-
-                  if (
-                    !courtesy &&
-                    parsedInstallmentAmount >
-                      0
-                  ) {
-                    setValue(
-                      formatMoneyInput(
-                        roundMoney(
-                          parsedInstallmentAmount *
-                            nextInstallments
-                        )
-                      )
-                    );
-                  }
                 }}
                 required
                 className="input"
@@ -3121,24 +3087,19 @@ export default function ContractForm({
                 </div>
 
                 {!installmentsBalanced && (
-                  <div className="mt-4 rounded-xl border border-red-100 bg-red-50 px-4 py-3">
-                    <p className="text-sm font-medium text-red-700">
-                      A soma das parcelas precisa ser{" "}
-                      {formatCurrency(
-                        numericValue
-                      )}
-                      .
-                    </p>
+                  <InstallmentsMismatch
+                    total={numericValue}
+                    sum={installmentsTotal}
+                    onUseSum={() => {
+                      keepInstallmentValues.current = true;
 
-                    <p className="mt-1 text-xs text-red-600">
-                      Diferença:{" "}
-                      {formatCurrency(
-                        Math.abs(
-                          installmentsDifference
+                      setValue(
+                        formatMoneyInput(
+                          installmentsTotal
                         )
-                      )}
-                    </p>
-                  </div>
+                      );
+                    }}
+                  />
                 )}
               </div>
             )}
@@ -3534,53 +3495,6 @@ function getToday() {
  * DINHEIRO
  * =====================================================
  */
-
-function parseMoney(
-  value:
-    string
-) {
-  const clean =
-    value
-      .trim()
-      .replace(
-        /\s/g,
-        ""
-      );
-
-  if (
-    !clean
-  ) {
-    return 0;
-  }
-
-  if (
-    clean.includes(
-      ","
-    )
-  ) {
-    return (
-      Number(
-        clean
-          .replace(
-            /\./g,
-            ""
-          )
-          .replace(
-            ",",
-            "."
-          )
-      ) ||
-      0
-    );
-  }
-
-  return (
-    Number(
-      clean
-    ) ||
-    0
-  );
-}
 
 function formatMoneyInput(
   value:

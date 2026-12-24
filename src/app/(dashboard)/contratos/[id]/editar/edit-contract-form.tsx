@@ -28,6 +28,13 @@ import {
 } from "@/app/lib/fetch-all";
 
 import {
+  ContractValueFields,
+  InstallmentsMismatch,
+  parseMoney,
+  useContractValue,
+} from "@/app/components/contract-value";
+
+import {
   updateContract,
 } from "./actions";
 
@@ -236,35 +243,6 @@ export default function EditContractForm({
     );
 
   const [
-    value,
-    setValue,
-  ] =
-    useState(
-      formatValue(
-        contract.value
-      )
-    );
-
-  /*
-   * Quem digita é o valor da PARCELA - o valor total é
-   * calculado automaticamente (parcela × quantidade), em vez
-   * de pedir o total e dividir (pedido do cliente em 28/09).
-   */
-  const [
-    installmentAmount,
-    setInstallmentAmount,
-  ] =
-    useState(
-      formatValue(
-        roundMoney(
-          contract.value /
-            (contract.installments ||
-              1)
-        )
-      )
-    );
-
-  const [
     billingFrequency,
     setBillingFrequency,
   ] =
@@ -298,6 +276,23 @@ export default function EditContractForm({
     useState(
       contract.installments
     );
+
+  const {
+    value,
+    installmentAmount,
+    basis: valueBasis,
+    setTotal: setValue,
+    setInstallmentAmount,
+  } = useContractValue(
+    {
+      value: contract.value,
+      installments:
+        contract.installments,
+      billingFrequency:
+        contract.billingFrequency,
+    },
+    installments
+  );
 
   const [
     intervalDays,
@@ -340,6 +335,13 @@ export default function EditContractForm({
     useRef(true);
 
   const scheduleTouched =
+    useRef(false);
+
+  /*
+   * Ligado quando o total passa a ser a soma das parcelas
+   * ajustadas na mão: aí elas não são divididas de novo.
+   */
+  const keepSchedule =
     useRef(false);
 
   const [
@@ -419,6 +421,12 @@ export default function EditContractForm({
 
       scheduleTouched.current = true;
 
+      if (keepSchedule.current) {
+        keepSchedule.current = false;
+
+        return;
+      }
+
       const count = Math.max(
         installments,
         1
@@ -467,10 +475,12 @@ export default function EditContractForm({
   );
 
   const scheduleTotal =
-    schedule.reduce(
-      (total, row) =>
-        total + parseMoney(row.amount),
-      0
+    roundMoney(
+      schedule.reduce(
+        (total, row) =>
+          total + parseMoney(row.amount),
+        0
+      )
     );
 
   const scheduleBalanced =
@@ -478,7 +488,7 @@ export default function EditContractForm({
     Math.abs(
       scheduleTotal -
         numericValueForSchedule
-    ) < 0.01;
+    ) < 0.005;
 
   function updateScheduleRow(
     index: number,
@@ -1141,50 +1151,18 @@ export default function EditContractForm({
               />
             </Field>
 
-            <Field label="Valor da parcela">
-              <input
-                value={
-                  installmentAmount
-                }
-                onChange={(
-                  event
-                ) => {
-                  const text =
-                    event.target
-                      .value;
-
-                  setInstallmentAmount(
-                    text
-                  );
-
-                  setValue(
-                    formatValue(
-                      roundMoney(
-                        parseMoney(
-                          text
-                        ) *
-                          installments
-                      )
-                    )
-                  );
-                }}
-                inputMode="decimal"
-                className="input"
-                required
-              />
-
-              <p className="mt-2 text-sm text-slate-500">
-                Valor total do contrato:{" "}
-                <strong className="text-slate-800">
-                  {formatValue(
-                    parseMoney(
-                      value
-                    )
-                  )}
-                </strong>{" "}
-                ({installments}x)
-              </p>
-            </Field>
+            <ContractValueFields
+              value={value}
+              installmentAmount={
+                installmentAmount
+              }
+              basis={valueBasis}
+              installments={installments}
+              onTotalChange={setValue}
+              onInstallmentChange={
+                setInstallmentAmount
+              }
+            />
 
             <Field label="Periodicidade">
               <select
@@ -1489,25 +1467,6 @@ export default function EditContractForm({
                   setInstallments(
                     nextInstallments
                   );
-
-                  const parsedInstallmentAmount =
-                    parseMoney(
-                      installmentAmount
-                    );
-
-                  if (
-                    parsedInstallmentAmount >
-                    0
-                  ) {
-                    setValue(
-                      formatValue(
-                        roundMoney(
-                          parsedInstallmentAmount *
-                            nextInstallments
-                        )
-                      )
-                    );
-                  }
                 }}
                 className="input"
               />
@@ -1635,9 +1594,21 @@ export default function EditContractForm({
                 </div>
 
                 {!scheduleBalanced && (
-                  <p className="mt-3 text-xs font-medium text-red-600">
-                    A soma das parcelas precisa ser {formatValue(numericValueForSchedule)}.
-                  </p>
+                  <InstallmentsMismatch
+                    total={
+                      numericValueForSchedule
+                    }
+                    sum={scheduleTotal}
+                    onUseSum={() => {
+                      keepSchedule.current = true;
+
+                      setValue(
+                        formatValue(
+                          scheduleTotal
+                        )
+                      );
+                    }}
+                  />
                 )}
               </div>
             )}
@@ -1707,22 +1678,6 @@ function Field({
 
       {children}
     </label>
-  );
-}
-
-function parseMoney(
-  value: string
-) {
-  return Number(
-    value
-      .replace(
-        /\./g,
-        ""
-      )
-      .replace(
-        ",",
-        "."
-      )
   );
 }
 
