@@ -59,6 +59,12 @@ export type RenewalPrefill = {
   responsibleUserId: string | null;
 
   /*
+   * Contrato de origem cancelado: em vez de renovar, reativa.
+   * O antigo fica como está e a nova vigência começa hoje.
+   */
+  reactivation: boolean;
+
+  /*
    * Vendedor que está com a ficha de renovação (assinaturas). A
    * renovação e a comissão nascem no nome dele.
    */
@@ -448,6 +454,12 @@ export async function cancelContract(
 
   revalidatePath("/financeiro");
 
+  revalidatePath("/assinaturas");
+
+  revalidatePath("/comissoes");
+
+  revalidatePath("/meu-painel");
+
   return { success: true };
 }
 
@@ -462,8 +474,10 @@ export async function cancelContract(
  * está criando), datas e parcelas antes de confirmar.
  *
  * getRenewalPrefill() monta os dados sugeridos e aplica as
- * travas (permissão, escopo de empresa, contrato cancelado,
- * contrato já renovado, vigência inconsistente).
+ * travas (permissão, escopo de empresa, contrato já renovado,
+ * vigência inconsistente). Contrato cancelado passa pelo mesmo
+ * caminho como REATIVAÇÃO: nasce um contrato novo a partir de
+ * hoje e o cancelado continua no histórico.
  *
  * linkRenewalContracts() é chamado após a criação para
  * registrar no contrato original a referência ao novo
@@ -542,13 +556,8 @@ export async function getRenewalPrefill(
     oldContract.company_id
   );
 
-  if (oldContract.status === "cancelled") {
-    return {
-      success: false,
-      error:
-        "Um contrato cancelado não pode ser renovado.",
-    };
-  }
+  const reactivation =
+    oldContract.status === "cancelled";
 
   /*
    * "Já renovado" = existe OUTRO contrato que nasceu como
@@ -570,13 +579,16 @@ export async function getRenewalPrefill(
         "notes",
         `%Renovação do contrato ${contractId}%`
       )
+      .order("created_at", { ascending: false })
+      .limit(1)
       .maybeSingle();
 
   if (existingRenewal) {
     return {
       success: false,
-      error:
-        "Este contrato já foi renovado anteriormente.",
+      error: reactivation
+        ? "Este contrato já foi reativado anteriormente."
+        : "Este contrato já foi renovado anteriormente.",
       alreadyRenewedId: existingRenewal.id,
     };
   }
@@ -588,7 +600,7 @@ export async function getRenewalPrefill(
   ) {
     return {
       success: false,
-      error: `A vigência deste contrato está inconsistente (fim ${oldContract.end_date} não é depois do início ${oldContract.start_date}). Corrija a data de término em "Editar contrato" antes de renovar.`,
+      error: `A vigência deste contrato está inconsistente (fim ${oldContract.end_date} não é depois do início ${oldContract.start_date}). Corrija a data de término em "Editar contrato" antes de ${reactivation ? "reativar" : "renovar"}.`,
     };
   }
 
@@ -643,7 +655,7 @@ export async function getRenewalPrefill(
 
     return {
       success: false,
-      error: `Complete o cadastro do cliente antes de renovar (falta: ${missing.join(", ")}).`,
+      error: `Complete o cadastro do cliente antes de ${reactivation ? "reativar" : "renovar"} (falta: ${missing.join(", ")}).`,
       missingClientId:
         oldContract.client_id,
     };
@@ -665,10 +677,9 @@ export async function getRenewalPrefill(
       oldContract.end_date
     );
 
-    newStartDate = addDays(
-      oldContract.end_date,
-      1
-    );
+    newStartDate = reactivation
+      ? todayInBrazil()
+      : addDays(oldContract.end_date, 1);
 
     newEndDate = addDays(
       newStartDate,
@@ -691,7 +702,9 @@ export async function getRenewalPrefill(
       oldContract.first_due_date ??
       oldContract.start_date;
 
-    newStartDate = addDays(baseDate, 1);
+    newStartDate = reactivation
+      ? todayInBrazil()
+      : addDays(baseDate, 1);
 
     newEndDate = addMonthsClamped(
       newStartDate,
@@ -739,6 +752,7 @@ export async function getRenewalPrefill(
       responsibleUserId:
         fichaSeller?.id ??
         oldContract.responsible_user_id,
+      reactivation,
       fichaSeller,
     },
   };
@@ -1279,6 +1293,12 @@ function roundMoney(value: number) {
  * UTILITÁRIOS DE DATA
  * =====================================================
  */
+
+function todayInBrazil() {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Sao_Paulo",
+  }).format(new Date());
+}
 
 function todayString() {
   return new Date()

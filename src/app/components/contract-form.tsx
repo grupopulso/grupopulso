@@ -195,6 +195,9 @@ export default function ContractForm({
   const isRenewal =
     Boolean(renewal);
 
+  const isReactivation =
+    Boolean(renewal?.reactivation);
+
   const [
     renewalLocked,
     setRenewalLocked,
@@ -2079,13 +2082,17 @@ export default function ContractForm({
         <div className="flex flex-col justify-between gap-4 md:flex-row md:items-center">
           <div>
             <h1 className="text-2xl font-semibold text-slate-900">
-              {isRenewal
+              {isReactivation
+                ? "Reativar contrato"
+                : isRenewal
                 ? "Renovar contrato"
                 : "Novo contrato"}
             </h1>
 
             <p className="mt-1 text-sm text-slate-500">
-              {isRenewal
+              {isReactivation
+                ? "Confira os dados e as datas antes de confirmar. Um novo contrato será criado e o cancelado continua no histórico."
+                : isRenewal
                 ? "Confira e ajuste os dados abaixo antes de confirmar. Um novo contrato será criado e vinculado ao contrato de origem."
                 : "Cadastre primeiro a venda/contrato. As publicações serão vinculadas às edições posteriormente."}
             </p>
@@ -2103,6 +2110,8 @@ export default function ContractForm({
 
             {loading
               ? "Salvando..."
+              : isReactivation
+              ? "Confirmar reativação"
               : isRenewal
               ? "Confirmar renovação"
               : "Salvar contrato"}
@@ -3144,6 +3153,8 @@ export default function ContractForm({
 
             {loading
               ? "Salvando..."
+              : isReactivation
+              ? "Confirmar reativação"
               : isRenewal
               ? "Confirmar renovação"
               : "Salvar contrato"}

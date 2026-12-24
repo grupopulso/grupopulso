@@ -1,3 +1,4 @@
+import { isSubscription } from "@/app/lib/subscription";
 import { fetchAllRows } from "@/app/lib/fetch-all";
 import Link from "next/link";
 import { FilePlus2 } from "lucide-react";
@@ -218,6 +219,7 @@ if (sellerId) {
    */
   const isSubscriptionContract = (
     contract: {
+      title: string;
       legacy_subscription_number:
         | string
         | null;
@@ -231,12 +233,12 @@ if (sellerId) {
       contract.product
     );
 
-    return (
-      product?.type === "subscription" ||
-      Boolean(
-        contract.legacy_subscription_number
-      )
-    );
+    return isSubscription({
+      productType: product?.type,
+      legacyNumber:
+        contract.legacy_subscription_number,
+      title: contract.title,
+    });
   };
 
   const allContracts = (

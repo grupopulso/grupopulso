@@ -20,12 +20,23 @@ import {
 type Props = {
   contractId: string;
   contractTitle: string;
+
+  /* lista de assinaturas: botão pequeno e nome do assinante */
+  subscriberName?: string;
+  compact?: boolean;
 };
 
 export default function CancelContractButton({
   contractId,
   contractTitle,
+  subscriberName,
+  compact = false,
 }: Props) {
+  const noun = compact
+    ? "assinatura"
+    : "contrato";
+
+
   const router =
     useRouter();
 
@@ -73,6 +84,7 @@ export default function CancelContractButton({
       return;
     }
 
+    setLoading(false);
     setOpen(false);
 
     router.refresh();
@@ -85,11 +97,23 @@ export default function CancelContractButton({
         onClick={() =>
           setOpen(true)
         }
-        className="inline-flex h-11 items-center gap-2 rounded-xl border border-amber-200 bg-white px-4 text-sm font-semibold text-amber-700 transition hover:bg-amber-50"
+        className={
+          compact
+            ? "inline-flex h-8 items-center gap-1.5 rounded-lg border border-amber-200 bg-white px-3 text-xs font-semibold text-amber-700 transition hover:bg-amber-50"
+            : "inline-flex h-11 items-center gap-2 rounded-xl border border-amber-200 bg-white px-4 text-sm font-semibold text-amber-700 transition hover:bg-amber-50"
+        }
       >
-        <Ban className="h-4 w-4" />
+        <Ban
+          className={
+            compact
+              ? "h-3.5 w-3.5"
+              : "h-4 w-4"
+          }
+        />
 
-        Cancelar contrato
+        {compact
+          ? "Cancelar"
+          : "Cancelar contrato"}
       </button>
     );
   }
@@ -100,7 +124,7 @@ export default function CancelContractButton({
         <div className="flex items-start justify-between gap-4">
           <div>
             <h2 className="text-lg font-semibold text-slate-900">
-              Cancelar contrato?
+              Tem certeza que deseja cancelar?
             </h2>
 
             <p className="mt-2 text-sm leading-6 text-slate-500">
@@ -109,6 +133,9 @@ export default function CancelContractButton({
                 {" "}
                 {contractTitle}
               </strong>
+              {subscriberName
+                ? `, de ${subscriberName}`
+                : ""}
               .
             </p>
           </div>
@@ -128,7 +155,7 @@ export default function CancelContractButton({
         </div>
 
         <div className="mt-4 rounded-xl border border-amber-100 bg-amber-50 p-4 text-sm text-amber-700">
-          O histórico é preservado — parcelas e comissões já pagas não são alteradas. As parcelas ainda em aberto deste contrato serão canceladas e deixam de contar como a receber.
+          O histórico é preservado — parcelas e comissões já pagas não são alteradas. As parcelas em aberto e a comissão que ainda não foi paga serão canceladas. Se o cliente voltar, dá para reativar depois.
         </div>
 
         {error && (
@@ -148,7 +175,7 @@ export default function CancelContractButton({
             }
             className="h-11 rounded-xl border border-slate-200 px-4 text-sm font-semibold text-slate-600 transition hover:bg-slate-50"
           >
-            Voltar
+            Não, voltar
           </button>
 
           <button
@@ -165,7 +192,7 @@ export default function CancelContractButton({
 
             {loading
               ? "Cancelando..."
-              : "Cancelar contrato"}
+              : `Sim, cancelar ${noun}`}
           </button>
         </div>
       </div>

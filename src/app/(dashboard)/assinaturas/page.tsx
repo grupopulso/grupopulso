@@ -14,6 +14,15 @@ import {
 
 import { createAdminClient } from "@/app/lib/supabase/admin";
 
+import {
+  canAccessModule,
+} from "@/app/lib/permissions";
+import {
+  isSubscription,
+  subscriptionNumber,
+} from "@/app/lib/subscription";
+
+import CancelContractButton from "../contratos/[id]/cancel-contract-button";
 import RenewContractButton from "../contratos/[id]/renew-contract-button";
 
 import {
@@ -93,6 +102,13 @@ export default async function AssinaturasPage({
 }: PageProps) {
   const access =
     await requireEstafetaAccess();
+
+  // Mesma permissão que o cancelamento exige no servidor.
+  const canCancel = canAccessModule(
+    access,
+    "contracts",
+    "edit"
+  );
 
   const {
     page: pageParam,
@@ -228,7 +244,8 @@ export default async function AssinaturasPage({
    * publicidade). As assinaturas importadas do
    * legado não têm produto vinculado (product_id
    * null), então o filtro não pode depender só do
-   * tipo do produto — usa também o código legado.
+   * tipo do produto — usa também o código legado (e, nas
+   * renovações delas, o título "Assinatura O Estafeta #...").
    */
 
   const allContracts = (
@@ -238,13 +255,12 @@ export default async function AssinaturasPage({
       contract.product
     );
 
-    return (
-      product?.type ===
-        "subscription" ||
-      Boolean(
-        contract.legacy_subscription_number
-      )
-    );
+    return isSubscription({
+      productType: product?.type,
+      legacyNumber:
+        contract.legacy_subscription_number,
+      title: contract.title,
+    });
   });
 
   /*
@@ -411,6 +427,43 @@ export default async function AssinaturasPage({
   }
 
   /*
+   * Contratos que ainda existem: renovação excluída depois não
+   * conta (dá pra renovar de novo).
+   */
+  const { data: existingContracts } = await fetchAllRows(
+    (from, to) =>
+      createAdminClient()
+        .from("contracts")
+        .select("id")
+        .eq("company_id", access.estafetaCompany.id)
+        .order("id")
+        .range(from, to)
+  );
+
+  const existingIds = new Set(
+    existingContracts.map((contract) => contract.id)
+  );
+
+  const renewalOf = (contract: { notes: string | null }) => {
+    const info = getRenewalInfo(contract.notes);
+
+    return info && existingIds.has(info.newContractId)
+      ? info
+      : null;
+  };
+
+  /*
+   * Antiga que já tem outra no lugar: vencida e renovada, ou
+   * cancelada e reativada.
+   */
+  const isReplaced = (
+    contract: (typeof allContracts)[number]
+  ) =>
+    getContractStatus(contract) === "renewed" ||
+    (contract.status === "cancelled" &&
+      Boolean(renewalOf(contract)));
+
+  /*
    * Opções do filtro de cidade (assinaturas atuais, sem as já
    * renovadas), da que tem mais assinantes para a que tem menos;
    * "Outras" e "Não informada" no fim.
@@ -418,7 +471,7 @@ export default async function AssinaturasPage({
   const cityCounts = new Map<string, number>();
 
   for (const contract of allContracts) {
-    if (getContractStatus(contract) === "renewed") {
+    if (isReplaced(contract)) {
       continue;
     }
 
@@ -442,29 +495,6 @@ export default async function AssinaturasPage({
    * Abas por vendedor: quantas fichas cada um ainda tem para
    * renovar (as já renovadas aparecem na aba, mas não contam).
    */
-  const { data: existingContracts } = await fetchAllRows(
-    (from, to) =>
-      createAdminClient()
-        .from("contracts")
-        .select("id")
-        .eq("company_id", access.estafetaCompany.id)
-        .order("id")
-        .range(from, to)
-  );
-
-  const existingIds = new Set(
-    existingContracts.map((contract) => contract.id)
-  );
-
-  // Renovação apagada depois não conta: dá pra renovar de novo.
-  const renewalOf = (contract: { notes: string | null }) => {
-    const info = getRenewalInfo(contract.notes);
-
-    return info && existingIds.has(info.newContractId)
-      ? info
-      : null;
-  };
-
   const isPendingRenewal = (
     contract: (typeof allContracts)[number]
   ) =>
@@ -527,8 +557,8 @@ export default async function AssinaturasPage({
 
   /*
    * Em "Todos os status" a assinatura antiga que já foi renovada
-   * fica escondida (só aparece a atual); ela continua no filtro
-   * "Renovado" e no cadastro do cliente.
+   * ou reativada fica escondida (só aparece a atual); ela continua
+   * no filtro "Renovado"/"Cancelado" e no cadastro do cliente.
    */
   const searchedContracts =
     allContracts.filter((contract) => {
@@ -544,7 +574,7 @@ export default async function AssinaturasPage({
         (client?.name ?? "")
           .toLocaleLowerCase("pt-BR")
           .includes(normalizedSearch) ||
-        (contract.legacy_subscription_number ?? "")
+        (subscriptionNumber(contract) ?? "")
           .toLocaleLowerCase("pt-BR")
           .includes(normalizedSearch) ||
         (contractAddress(contract)?.line ?? "")
@@ -624,7 +654,7 @@ export default async function AssinaturasPage({
       // Na aba do vendedor a já renovada também aparece.
       return statusFilter === "all"
         ? Boolean(sellerFilter) ||
-            contractStatus !== "renewed"
+            !isReplaced(contract)
         : contractStatus === statusFilter;
     });
 
@@ -1075,7 +1105,7 @@ export default async function AssinaturasPage({
                       </td>
 
                       <td className="px-5 py-4 text-sm text-slate-600">
-                        {contract.legacy_subscription_number ??
+                        {subscriptionNumber(contract) ??
                           "—"}
                       </td>
 
@@ -1125,10 +1155,12 @@ export default async function AssinaturasPage({
                               href={`/contratos/${renewal.newContractId}`}
                               className="inline-flex h-8 items-center rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-100"
                             >
-                              Renovada em{" "}
+                              {status === "cancelled"
+                                ? "Reativada em"
+                                : "Renovada em"}{" "}
                               {formatFichaDate(renewal.renewedOn)}
                             </Link>
-                          ) : status !== "cancelled" && (
+                          ) : (
                             <RenewContractButton
                               contractId={
                                 contract.id
@@ -1136,9 +1168,29 @@ export default async function AssinaturasPage({
                               contractTitle={
                                 contract.title
                               }
+                              reactivate={
+                                status === "cancelled"
+                              }
                               compact
                             />
                           )}
+
+                          {canCancel &&
+                            !renewal &&
+                            status !== "cancelled" && (
+                              <CancelContractButton
+                                contractId={
+                                  contract.id
+                                }
+                                contractTitle={
+                                  contract.title
+                                }
+                                subscriberName={
+                                  client?.name
+                                }
+                                compact
+                              />
+                            )}
 
                           <FichaActions
                             contractId={contract.id}

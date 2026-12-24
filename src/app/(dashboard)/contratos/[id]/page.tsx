@@ -20,6 +20,15 @@ import {
 } from "lucide-react";
 
 import DeleteContractButton from "./delete-contract-button";
+import {
+  formatFichaDate,
+  getRenewalInfo,
+} from "@/app/lib/ficha-print";
+
+import {
+  isSubscription,
+} from "@/app/lib/subscription";
+
 import CancelContractButton from "./cancel-contract-button";
 import RenewContractButton from "./renew-contract-button";
 import ContractResponsibleEditor from "./contract-responsible-editor";
@@ -223,11 +232,34 @@ export default async function ContractDetailPage({
     "o-estafeta";
 
   const isSubscriptionContract =
-    contractProduct?.type ===
-      "subscription" ||
-    Boolean(
-      contract.legacy_subscription_number
-    );
+    isSubscription({
+      productType: contractProduct?.type,
+      legacyNumber:
+        contract.legacy_subscription_number,
+      title: contract.title,
+    });
+
+  /*
+   * Cancelado que já voltou: leva ao contrato novo. Se o novo
+   * foi excluído, volta a oferecer "Reativar".
+   */
+  const reactivationInfo =
+    contract.status === "cancelled"
+      ? getRenewalInfo(contract.notes)
+      : null;
+
+  const { data: reactivatedContract } =
+    reactivationInfo
+      ? await supabase
+          .from("contracts")
+          .select("id")
+          .eq("id", reactivationInfo.newContractId)
+          .maybeSingle()
+      : { data: null };
+
+  const reactivation = reactivatedContract
+    ? reactivationInfo
+    : null;
 
   const canPublishInEditions =
     isEstafetaContract &&
@@ -1254,14 +1286,27 @@ const commissionProfilesById =
               Editar contrato
             </Link>
 
-            {displayStatus !==
-              "cancelled" && (
+            {reactivation ? (
+              <Link
+                href={`/contratos/${reactivation.newContractId}`}
+                className="inline-flex h-11 items-center rounded-xl border border-emerald-200 bg-emerald-50 px-4 text-sm font-semibold text-emerald-800 transition hover:bg-emerald-100"
+              >
+                Reativado em{" "}
+                {formatFichaDate(
+                  reactivation.renewedOn
+                )}
+              </Link>
+            ) : (
               <RenewContractButton
                 contractId={
                   contract.id
                 }
                 contractTitle={
                   contract.title
+                }
+                reactivate={
+                  displayStatus ===
+                  "cancelled"
                 }
               />
             )}
