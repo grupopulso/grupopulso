@@ -113,9 +113,14 @@ type Props = {
   initialSellerId?: string;
 
   sellerLocked?: boolean;
+
+  /* Caderno já escolhido nos anúncios */
+  initialSectionId?: string;
 };
 
-function createEmptyItem(): SaleItem {
+function createEmptyItem(
+  sectionId = ""
+): SaleItem {
   return {
     localId:
       crypto.randomUUID(),
@@ -123,8 +128,7 @@ function createEmptyItem(): SaleItem {
     productId:
       "",
 
-    sectionId:
-      "",
+    sectionId,
 
     adPositionId:
       "",
@@ -156,6 +160,7 @@ export function SaleForm({
   paymentMethods,
   initialSellerId = "",
   sellerLocked = false,
+  initialSectionId = "",
 }: Props) {
   const router =
     useRouter();
@@ -298,7 +303,9 @@ export function SaleForm({
     useState<
       SaleItem[]
     >([
-      createEmptyItem(),
+      createEmptyItem(
+        initialSectionId
+      ),
     ]);
 
   const [
@@ -677,7 +684,9 @@ export function SaleForm({
       ) => [
         ...current,
 
-        createEmptyItem(),
+        createEmptyItem(
+          initialSectionId
+        ),
       ]
     );
 
@@ -1131,7 +1140,9 @@ export function SaleForm({
         }
 
         router.push(
-          `/edicoes/${editionId}`
+          initialSectionId
+            ? `/edicoes/${editionId}#caderno-${initialSectionId}`
+            : `/edicoes/${editionId}`
         );
 
         router.refresh();

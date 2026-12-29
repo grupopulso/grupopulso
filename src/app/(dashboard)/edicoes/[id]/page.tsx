@@ -1578,6 +1578,23 @@ export default async function EditionPage({
    * =====================================================
    */
 
+  function describeAd(
+    positionId: string | null,
+    size: string | null
+  ) {
+    return (
+      [
+        positionId
+          ? positionsById.get(positionId)
+              ?.name
+          : null,
+        size?.trim(),
+      ]
+        .filter(Boolean)
+        .join(" · ") || "Posição a definir"
+    );
+  }
+
   const sectionSummaries =
     sections.map(
       (
@@ -1613,6 +1630,108 @@ export default async function EditionPage({
               ) *
               100
             : 0;
+
+        /*
+         * Vendas do caderno: avulsas (só os anúncios dele) +
+         * publicações de contrato. É o que soma no "Vendido".
+         */
+        const sectionSales = [
+          ...sales.flatMap((sale) => {
+            const items = (
+              sale.items ?? []
+            ).filter(
+              (item) =>
+                item.section_id ===
+                section.id
+            );
+
+            if (
+              !items.length ||
+              sale.status === "cancelled"
+            ) {
+              return [];
+            }
+
+            return [
+              {
+                id: sale.id,
+                source: "sale" as const,
+                clientName:
+                  getFirst(sale.client)
+                    ?.name ?? "Cliente",
+                sellerName:
+                  sellersById.get(
+                    sale.seller_user_id
+                  )?.name ?? null,
+                ads: items.map((item) =>
+                  describeAd(
+                    item.ad_position_id,
+                    item.size_description
+                  )
+                ),
+                amount: roundMoney(
+                  items.reduce(
+                    (total, item) =>
+                      total +
+                      Number(
+                        item.total_amount ??
+                          0
+                      ),
+                    0
+                  )
+                ),
+                draft:
+                  sale.status === "draft",
+              },
+            ];
+          }),
+
+          ...contractPublications
+            .filter(
+              (publication) =>
+                publication.section_id ===
+                section.id
+            )
+            .map((publication) => {
+              const contract =
+                contractsById.get(
+                  publication.contract_id
+                );
+
+              return {
+                id: publication.id,
+                source:
+                  "contract" as const,
+                clientName:
+                  (contract
+                    ? contractClientsById.get(
+                        contract.client_id
+                      )?.name
+                    : null) ?? "Cliente",
+                sellerName:
+                  (contract?.responsible_user_id
+                    ? sellersById.get(
+                        contract.responsible_user_id
+                      )?.name
+                    : null) ?? null,
+                ads: [
+                  describeAd(
+                    publication.ad_position_id,
+                    publication.size_description
+                  ),
+                ],
+                amount: Number(
+                  publication.amount ?? 0
+                ),
+                draft: false,
+              };
+            }),
+        ].sort((a, b) =>
+          a.clientName.localeCompare(
+            b.clientName,
+            "pt-BR"
+          )
+        );
 
         const positions =
           (
@@ -1717,6 +1836,8 @@ export default async function EditionPage({
           remainingAmount,
 
           progressPercentage,
+
+          sales: sectionSales,
 
           positions,
         };
@@ -2579,20 +2700,20 @@ export default async function EditionPage({
           }
         />
 
-        {/* PUBLICAÇÕES VINCULADAS */}
+        {/* PUBLICAÇÕES VINCULADAS (azul) */}
 
-        <section className="mt-8 overflow-hidden rounded-2xl border border-slate-200 bg-white">
-          <div className="flex flex-col justify-between gap-4 border-b border-slate-100 px-6 py-5 sm:flex-row sm:items-center">
+        <section className="mt-8 overflow-hidden rounded-2xl border border-blue-300 bg-white">
+          <div className="flex flex-col justify-between gap-4 border-b border-blue-200 bg-blue-100 px-6 py-5 sm:flex-row sm:items-center">
             <div>
               <div className="flex items-center gap-2">
-                <FileText className="h-5 w-5 text-blue-600" />
+                <FileText className="h-5 w-5 text-blue-700" />
 
                 <h2 className="font-semibold text-slate-900">
                   Publicações vinculadas
                 </h2>
               </div>
 
-              <p className="mt-1 text-sm text-slate-500">
+              <p className="mt-1 text-sm text-slate-600">
                 Contratos selecionados para esta edição.
               </p>
             </div>
@@ -2863,16 +2984,20 @@ export default async function EditionPage({
           )}
         </section>
 
-        {/* VENDAS AVULSAS */}
+        {/* VENDAS AVULSAS (verde) */}
 
-        <section className="mt-8 overflow-hidden rounded-2xl border border-slate-200 bg-white">
-          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 px-6 py-5">
+        <section className="mt-8 overflow-hidden rounded-2xl border border-emerald-300 bg-white">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-emerald-200 bg-emerald-100 px-6 py-5">
             <div>
-              <h2 className="font-semibold text-slate-900">
-                Vendas avulsas
-              </h2>
+              <div className="flex items-center gap-2">
+                <ShoppingCart className="h-5 w-5 text-emerald-700" />
 
-              <p className="mt-1 text-sm text-slate-500">
+                <h2 className="font-semibold text-slate-900">
+                  Vendas avulsas
+                </h2>
+              </div>
+
+              <p className="mt-1 text-sm text-slate-600">
                 {sellerFilter
                   ? `Só as vendas de ${filteredSellerName}: ${visibleSales.length} venda(s), ${formatCurrency(filteredSalesTotal)}.`
                   : "Vendas realizadas especificamente para esta edição."}
@@ -2891,7 +3016,7 @@ export default async function EditionPage({
                 "open" && (
                 <Link
                   href={`/edicoes/${edition.id}/vendas/nova`}
-                  className="inline-flex h-9 items-center gap-2 rounded-lg border border-slate-200 px-3 text-sm font-medium text-slate-600"
+                  className="inline-flex h-9 items-center gap-2 rounded-lg border border-emerald-300 bg-white px-3 text-sm font-medium text-slate-700 transition hover:border-[#15704f] hover:text-[#15704f]"
                 >
                   <Plus className="h-4 w-4" />
 

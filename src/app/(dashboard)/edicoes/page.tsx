@@ -399,6 +399,19 @@ export default async function EditionsPage({
         : edition.status === "open"
     );
 
+  /*
+   * Nas passadas, a que saiu por último fica em cima.
+   */
+  if (showPast) {
+    visibleEditions.sort((a, b) =>
+      String(
+        b.publication_date ?? ""
+      ).localeCompare(
+        String(a.publication_date ?? "")
+      )
+    );
+  }
+
   return (
     <main className="min-h-screen bg-[#f5f7f6] p-8">
       <div className="mx-auto max-w-7xl">

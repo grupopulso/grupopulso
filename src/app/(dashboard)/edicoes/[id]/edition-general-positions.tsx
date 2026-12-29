@@ -90,17 +90,17 @@ export default function EditionGeneralPositions({
   }
 
   return (
-    <section className="mt-8 overflow-hidden rounded-2xl border border-slate-200 bg-white">
-      <div className="border-b border-slate-100 px-6 py-5">
+    <section className="mt-8 overflow-hidden rounded-2xl border border-violet-300 bg-white">
+      <div className="border-b border-violet-200 bg-violet-100 px-6 py-5">
         <div className="flex items-center gap-2">
-          <LayoutGrid className="h-5 w-5 text-[#15704f]" />
+          <LayoutGrid className="h-5 w-5 text-violet-700" />
 
           <h2 className="font-semibold text-slate-900">
             Posições da edição
           </h2>
         </div>
 
-        <p className="mt-1 text-sm text-slate-500">
+        <p className="mt-1 text-sm text-slate-600">
           Capa, contracapa e demais espaços da edição que não pertencem a um caderno. Marque como esgotado quando o espaço for vendido.
         </p>
       </div>

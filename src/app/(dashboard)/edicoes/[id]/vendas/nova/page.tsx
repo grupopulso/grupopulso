@@ -14,13 +14,20 @@ type PageProps = {
   params: Promise<{
     id: string;
   }>;
+  searchParams: Promise<{
+    caderno?: string;
+  }>;
 };
 
 export default async function NewEditionSalePage({
   params,
+  searchParams,
 }: PageProps) {
   const { id: editionId } =
     await params;
+
+  const { caderno } =
+    await searchParams;
 
   const result =
     await loadSaleFormData(editionId);
@@ -57,6 +64,16 @@ export default async function NewEditionSalePage({
 
   const { data } = result;
 
+  /*
+   * Aberta pelo botão "Nova venda" de um caderno: os anúncios
+   * já vêm com ele escolhido.
+   */
+  const initialSection =
+    data.sections.find(
+      (section) =>
+        section.id === caderno
+    );
+
   return (
     <main className="min-h-screen bg-[#f5f7f6] p-8">
       <div className="mx-auto max-w-6xl">
@@ -88,6 +105,10 @@ export default async function NewEditionSalePage({
               {data.edition.companyName
                 ? ` • ${data.edition.companyName}`
                 : ""}
+
+              {initialSection
+                ? ` • Caderno ${initialSection.name}`
+                : ""}
             </p>
           </div>
         </div>
@@ -108,6 +129,9 @@ export default async function NewEditionSalePage({
             data.initialSellerId
           }
           sellerLocked={data.sellerLocked}
+          initialSectionId={
+            initialSection?.id
+          }
         />
       </div>
     </main>

@@ -5,6 +5,8 @@ import {
   useTransition,
 } from "react";
 
+import Link from "next/link";
+
 import {
   ArrowRightLeft,
   Ban,
@@ -18,6 +20,7 @@ import {
   Power,
   Save,
   Settings2,
+  ShoppingCart,
   Trash2,
   Unlock,
   X,
@@ -80,6 +83,25 @@ type Position = {
     boolean;
 };
 
+type SectionSale = {
+  id: string;
+
+  source:
+    "sale" | "contract";
+
+  clientName: string;
+
+  sellerName:
+    string | null;
+
+  /* Posição e tamanho de cada anúncio */
+  ads: string[];
+
+  amount: number;
+
+  draft: boolean;
+};
+
 type Section = {
   id: string;
 
@@ -102,6 +124,9 @@ type Section = {
 
   progressPercentage:
     number;
+
+  sales:
+    SectionSale[];
 
   positions:
     Position[];
@@ -807,22 +832,22 @@ export default function SectionsManagement({
    */
 
   return (
-    <section className="mt-8 overflow-hidden rounded-2xl border border-slate-200 bg-white">
+    <section className="mt-8 overflow-hidden rounded-2xl border border-orange-300 bg-white">
 
       {/* =================================================
           CABEÇALHO
          ================================================= */}
 
-      <div className="border-b border-slate-100 px-6 py-5">
+      <div className="border-b border-orange-200 bg-orange-100 px-6 py-5">
         <div className="flex items-center gap-2">
-          <BookOpen className="h-5 w-5 text-[#15704f]" />
+          <BookOpen className="h-5 w-5 text-orange-700" />
 
           <h2 className="font-semibold text-slate-900">
             Cadernos da edição
           </h2>
         </div>
 
-        <p className="mt-1 text-sm text-slate-500">
+        <p className="mt-1 text-sm text-slate-600">
           Acompanhe as metas comerciais, vendas e disponibilidade das posições de cada caderno.
         </p>
       </div>
@@ -1035,11 +1060,12 @@ export default function SectionsManagement({
                   key={
                     section.id
                   }
-                  className="overflow-hidden rounded-2xl border border-slate-200"
+                  id={`caderno-${section.id}`}
+                  className="scroll-mt-44 overflow-hidden rounded-2xl border border-orange-200"
                 >
                   {/* CABEÇALHO DO CADERNO */}
 
-                  <div className="flex flex-col justify-between gap-4 border-b border-slate-100 bg-slate-50/60 px-5 py-5 lg:flex-row lg:items-start">
+                  <div className="flex flex-col justify-between gap-4 border-b border-orange-200 bg-orange-50 px-5 py-5 lg:flex-row lg:items-start">
                     <div>
                       <div className="flex flex-wrap items-center gap-2">
                         <h3 className="text-base font-semibold text-slate-900">
@@ -1072,6 +1098,17 @@ export default function SectionsManagement({
 
                     {editionOpen && (
                       <div className="flex flex-wrap items-center gap-2">
+                        {section.active && (
+                          <Link
+                            href={`/edicoes/${editionId}/vendas/nova?caderno=${section.id}`}
+                            className="inline-flex h-9 items-center gap-2 rounded-lg bg-[#15704f] px-3 text-sm font-semibold text-white transition hover:bg-[#105c41]"
+                          >
+                            <Plus className="h-4 w-4" />
+
+                            Nova venda
+                          </Link>
+                        )}
+
                         <button
                           type="button"
                           onClick={() =>
@@ -1300,6 +1337,17 @@ export default function SectionsManagement({
                         )}
                       </div>
                     )}
+
+                    {/* VENDAS DO CADERNO */}
+
+                    <SectionSales
+                      editionId={
+                        editionId
+                      }
+                      sales={
+                        section.sales
+                      }
+                    />
 
                     {/* POSIÇÕES */}
 
@@ -1592,6 +1640,180 @@ export default function SectionsManagement({
         </div>
       )}
     </section>
+  );
+}
+
+/*
+ * =====================================================
+ * VENDAS DO CADERNO
+ * =====================================================
+ *
+ * Um especial pode passar de 100 vendas: mostra as primeiras
+ * e o botão abre o resto, para as posições não ficarem longe.
+ */
+
+const VISIBLE_SALES = 8;
+
+function SectionSales({
+  editionId,
+  sales,
+}: {
+  editionId: string;
+  sales: SectionSale[];
+}) {
+  const [showAll, setShowAll] =
+    useState(false);
+
+  const visible = showAll
+    ? sales
+    : sales.slice(0, VISIBLE_SALES);
+
+  const total = sales.reduce(
+    (sum, sale) =>
+      sale.draft
+        ? sum
+        : sum + sale.amount,
+    0
+  );
+
+  return (
+    <div className="mt-7 overflow-hidden rounded-xl border border-slate-200">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50 px-4 py-3">
+        <div className="flex items-center gap-2">
+          <ShoppingCart className="h-4 w-4 text-orange-700" />
+
+          <p className="text-sm font-semibold text-slate-900">
+            Vendas do caderno
+          </p>
+        </div>
+
+        {sales.length > 0 && (
+          <p className="text-xs text-slate-500">
+            {sales.length}{" "}
+            {sales.length === 1
+              ? "venda"
+              : "vendas"}{" "}
+            •{" "}
+            <strong className="font-semibold text-slate-700">
+              {formatCurrency(total)}
+            </strong>
+          </p>
+        )}
+      </div>
+
+      {sales.length > 0 ? (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[680px] text-left text-sm">
+            <thead className="text-xs text-slate-400">
+              <tr>
+                <th className="px-4 py-2 font-medium">
+                  Cliente
+                </th>
+                <th className="px-4 py-2 font-medium">
+                  Anúncio
+                </th>
+                <th className="px-4 py-2 font-medium">
+                  Vendedor
+                </th>
+                <th className="px-4 py-2 text-right font-medium">
+                  Valor
+                </th>
+                <th className="px-4 py-2 font-medium">
+                  <span className="sr-only">
+                    Abrir
+                  </span>
+                </th>
+              </tr>
+            </thead>
+
+            <tbody>
+              {visible.map((sale) => (
+                <tr
+                  key={`${sale.source}-${sale.id}`}
+                  className="border-t border-slate-100"
+                >
+                  <td className="px-4 py-3 font-medium text-slate-900">
+                    {sale.clientName}
+
+                    {sale.draft && (
+                      <span className="ml-2 rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700">
+                        Rascunho
+                      </span>
+                    )}
+                  </td>
+
+                  <td className="px-4 py-3 text-slate-600">
+                    {sale.ads.map(
+                      (ad, index) => (
+                        <p key={index}>
+                          {ad}
+                        </p>
+                      )
+                    )}
+                  </td>
+
+                  <td className="px-4 py-3 text-slate-600">
+                    {sale.sellerName ??
+                      "—"}
+                  </td>
+
+                  <td className="whitespace-nowrap px-4 py-3 text-right font-semibold tabular-nums text-slate-900">
+                    {formatCurrency(
+                      sale.amount
+                    )}
+                  </td>
+
+                  <td className="whitespace-nowrap px-4 py-3 text-right">
+                    {sale.source ===
+                    "sale" ? (
+                      <Link
+                        href={`/edicoes/${editionId}/vendas/${sale.id}`}
+                        className="font-semibold text-[#15704f] hover:underline"
+                      >
+                        Ver venda
+                      </Link>
+                    ) : (
+                      <span className="text-xs text-slate-500">
+                        Contrato
+                      </span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+
+          {sales.length >
+            VISIBLE_SALES && (
+            <button
+              type="button"
+              onClick={() =>
+                setShowAll(
+                  (current) => !current
+                )
+              }
+              className="flex w-full items-center justify-center gap-1.5 border-t border-slate-100 py-3 text-sm font-semibold text-[#15704f] transition hover:bg-slate-50"
+            >
+              {showAll
+                ? "Mostrar menos"
+                : `Ver todas as ${sales.length} vendas`}
+
+              <ChevronDown
+                className={`h-4 w-4 transition-transform ${
+                  showAll
+                    ? "rotate-180"
+                    : ""
+                }`}
+              />
+            </button>
+          )}
+        </div>
+      ) : (
+        <p className="px-4 py-6 text-center text-sm text-slate-500">
+          Nenhuma venda neste caderno ainda.
+        </p>
+      )}
+    </div>
   );
 }
 
