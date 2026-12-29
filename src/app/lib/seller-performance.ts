@@ -12,12 +12,19 @@
  * vencimento em atraso pras outras), item único conta no
  * mês da venda.
  *
+ * Exceção: ASSINATURA conta inteira no mês em que foi vendida
+ * ou renovada no sistema. A renovação costuma ser feita com
+ * início retroativo e 1ª parcela no mês seguinte; pela
+ * competência ela cairia em outro mês (até no ano seguinte) e
+ * sumia do desempenho de quem renovou.
+ *
  * Pra saber QUEM vendeu cada lançamento financeiro (não
  * existe essa coluna direto em financial_entries):
  *   - lançamento de contrato (contract_id preenchido): o
  *     vendedor é quem gerou a comissão do contrato
  *     (contract_commissions.source_user_id — 1 linha por
- *     contrato, é o vendedor de origem).
+ *     contrato, é o vendedor de origem). Contrato que não gera
+ *     comissão (ex.: agência) usa o responsável do contrato.
  *   - lançamento de venda avulsa de edição (sem contrato):
  *     rastreia edition_sale_installments.financial_entry_id
  *     -> sale_id -> edition_sales.seller_user_id.
@@ -28,6 +35,12 @@ import {
   competenceQueryRangeForYear,
   getEntryCompetenceMonth,
 } from "@/app/lib/competence-date";
+import { isSubscription } from "@/app/lib/subscription";
+
+export type SaleKind =
+  | "edition"
+  | "subscription"
+  | "contract";
 
 export type SellerCompetenceRecord = {
   userId: string;
@@ -35,6 +48,20 @@ export type SellerCompetenceRecord = {
   year: number;
   month: number;
   amount: number;
+  kind: SaleKind;
+};
+
+type ContractRef = {
+  title: string;
+  billing_frequency: string | null;
+  start_date: string | null;
+  created_at: string;
+  responsible_user_id: string | null;
+  legacy_subscription_number: string | null;
+  product:
+    | { type: string | null }
+    | { type: string | null }[]
+    | null;
 };
 
 export async function fetchSellerCompetenceRecords(
@@ -68,14 +95,8 @@ export async function fetchSellerCompetenceRecords(
     status: string;
     contract_id: string | null;
     contract:
-      | {
-          billing_frequency: string | null;
-          start_date: string | null;
-        }
-      | {
-          billing_frequency: string | null;
-          start_date: string | null;
-        }[]
+      | ContractRef
+      | ContractRef[]
       | null;
   };
 
@@ -93,8 +114,16 @@ export async function fetchSellerCompetenceRecords(
         contract_id,
 
         contract:contracts (
+          title,
           billing_frequency,
-          start_date
+          start_date,
+          created_at,
+          responsible_user_id,
+          legacy_subscription_number,
+
+          product:products (
+            type
+          )
         )
       `)
       .eq("type", "income")
@@ -117,8 +146,8 @@ export async function fetchSellerCompetenceRecords(
 
   const [
     companiesResult,
-    contractCommissionsResult,
-    salesResult,
+    commissionsResult,
+    installmentsResult,
     entriesResult,
   ] = await Promise.all([
     supabase
@@ -126,25 +155,48 @@ export async function fetchSellerCompetenceRecords(
       .select("id, slug")
       .in("id", params.companyIds),
 
-    supabase
-      .from("contract_commissions")
-      .select(
-        "contract_id, source_user_id"
-      )
-      .in(
-        "source_user_id",
-        params.userIds
-      ),
+    /*
+     * Sem filtrar por vendedor: se a comissão é de outra
+     * pessoa, o contrato não pode cair no responsável.
+     */
+    fetchAllRows<{
+      contract_id: string;
+      source_user_id: string | null;
+    }>((from, to) =>
+      supabase
+        .from("contract_commissions")
+        .select(
+          "contract_id, source_user_id"
+        )
+        .order("id")
+        .range(from, to)
+    ),
 
-    supabase
-      .from("edition_sales")
-      .select(
-        "id, seller_user_id"
-      )
-      .in(
-        "seller_user_id",
-        params.userIds
-      ),
+    fetchAllRows<{
+      financial_entry_id: string | null;
+      sale:
+        | { seller_user_id: string }
+        | { seller_user_id: string }[]
+        | null;
+    }>((from, to) =>
+      supabase
+        .from(
+          "edition_sale_installments"
+        )
+        .select(`
+          financial_entry_id,
+
+          sale:edition_sales!inner (
+            seller_user_id
+          )
+        `)
+        .in(
+          "sale.seller_user_id",
+          params.userIds
+        )
+        .order("id")
+        .range(from, to)
+    ),
 
     entriesFetch,
   ]);
@@ -164,95 +216,78 @@ export async function fetchSellerCompetenceRecords(
   const sellerByContract = new Map<
     string,
     string
-  >(
-    (
-      contractCommissionsResult.data ??
-      []
-    ).map((row: any) => [
-      row.contract_id,
-      row.source_user_id,
-    ])
-  );
+  >();
 
-  const sellerBySale = new Map<
-    string,
-    string
-  >(
-    (
-      salesResult.data ?? []
-    ).map((sale: any) => [
-      sale.id,
-      sale.seller_user_id,
-    ])
-  );
-
-  const saleIds = (
-    salesResult.data ?? []
-  ).map((sale: any) => sale.id);
+  for (const row of commissionsResult.data) {
+    if (row.source_user_id) {
+      sellerByContract.set(
+        row.contract_id,
+        row.source_user_id
+      );
+    }
+  }
 
   const sellerByEntry = new Map<
     string,
     string
   >();
 
-  if (saleIds.length > 0) {
-    const {
-      data: installments,
-    } = await supabase
-      .from(
-        "edition_sale_installments"
-      )
-      .select(
-        "sale_id, financial_entry_id"
-      )
-      .in("sale_id", saleIds);
+  for (const row of installmentsResult.data) {
+    const sale = getFirst(row.sale);
 
-    for (const row of installments ??
-      []) {
-      if (
-        !row.financial_entry_id
-      ) {
-        continue;
-      }
-
-      const seller =
-        sellerBySale.get(
-          row.sale_id
-        );
-
-      if (seller) {
-        sellerByEntry.set(
-          row.financial_entry_id,
-          seller
-        );
-      }
+    if (
+      row.financial_entry_id &&
+      sale
+    ) {
+      sellerByEntry.set(
+        row.financial_entry_id,
+        sale.seller_user_id
+      );
     }
   }
+
+  const requestedUsers = new Set(
+    params.userIds
+  );
 
   const records: SellerCompetenceRecord[] =
     [];
 
   for (const entry of entriesResult.data ??
     []) {
-    const sellerUserId =
-      entry.contract_id
-        ? sellerByContract.get(
-            entry.contract_id
-          ) ?? null
-        : sellerByEntry.get(
-            entry.id
-          ) ?? null;
-
-    if (!sellerUserId) {
-      continue;
-    }
-
     const contract = getFirst(
       entry.contract
     );
 
-    const competence =
-      getEntryCompetenceMonth({
+    const sellerUserId =
+      entry.contract_id
+        ? sellerByContract.get(
+            entry.contract_id
+          ) ??
+          contract?.responsible_user_id
+        : sellerByEntry.get(entry.id);
+
+    if (
+      !sellerUserId ||
+      !requestedUsers.has(sellerUserId)
+    ) {
+      continue;
+    }
+
+    const subscription =
+      contract !== null &&
+      isSubscription({
+        productType:
+          getFirst(contract.product)
+            ?.type,
+        legacyNumber:
+          contract.legacy_subscription_number,
+        title: contract.title,
+      });
+
+    const competence = subscription
+      ? saleMonth(contract.created_at)
+      : getEntryCompetenceMonth({
         dueDate: entry.due_date,
         competenceDate:
           entry.competence_date,
@@ -284,10 +319,33 @@ export async function fetchSellerCompetenceRecords(
       amount: Number(
         entry.amount ?? 0
       ),
+      kind: subscription
+        ? "subscription"
+        : contract
+          ? "contract"
+          : "edition",
     });
   }
 
   return records;
+}
+
+/*
+ * Mês da venda no horário de Brasília (created_at vem em UTC).
+ */
+function saleMonth(createdAt: string) {
+  const [year, month] =
+    new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Sao_Paulo",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    })
+      .format(new Date(createdAt))
+      .split("-")
+      .map(Number);
+
+  return { year, month };
 }
 
 function getFirst<T>(

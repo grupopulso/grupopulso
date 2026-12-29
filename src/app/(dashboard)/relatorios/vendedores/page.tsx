@@ -17,7 +17,10 @@ import {
 
 import {
   fetchSellerCompetenceRecords,
+  type SaleKind,
 } from "@/app/lib/seller-performance";
+
+import { getSelectedCompanyId } from "@/app/lib/company-filter";
 
 const MONTH_LABELS_SHORT = [
   "Jan",
@@ -49,6 +52,24 @@ const MONTH_LABELS_FULL = [
   "Dezembro",
 ];
 
+const SALE_KINDS: {
+  id: SaleKind;
+  label: string;
+}[] = [
+  {
+    id: "edition",
+    label: "Vendas de edição",
+  },
+  {
+    id: "subscription",
+    label: "Assinaturas",
+  },
+  {
+    id: "contract",
+    label: "Contratos",
+  },
+];
+
 type PageProps = {
   searchParams: Promise<{
     ano?: string;
@@ -63,6 +84,12 @@ export default async function RelatorioVendedoresPage({
 
   const { ano, mes } =
     await searchParams;
+
+  /*
+   * Empresa escolhida no topo do sistema (null = todas).
+   */
+  const selectedCompanyId =
+    await getSelectedCompanyId();
 
   const realNow = new Date();
 
@@ -198,20 +225,42 @@ export default async function RelatorioVendedoresPage({
     (seller) => seller.userId
   );
 
-  const companyIds = [
-    ...new Set(
-      sellers.flatMap((seller) =>
-        seller.companies.map(
-          (company) => company.id
+  const companies = [
+    ...new Map(
+      sellers
+        .flatMap(
+          (seller) => seller.companies
         )
+        .map((company) => [
+          company.id,
+          company,
+        ])
+    ).values(),
+  ]
+    .filter(
+      (company) =>
+        !selectedCompanyId ||
+        company.id === selectedCompanyId
+    )
+    .sort((a, b) =>
+      a.name.localeCompare(
+        b.name,
+        "pt-BR"
       )
-    ),
-  ];
+    );
+
+  const companyIds = companies.map(
+    (company) => company.id
+  );
 
   /*
    * =====================================================
    * METAS DO ANO
    * =====================================================
+   *
+   * A meta do vendedor é uma só, somando as empresas. Com uma
+   * empresa escolhida não há com o que comparar, então fica
+   * de fora.
    */
 
   const goalByUserMonth = new Map<
@@ -219,7 +268,10 @@ export default async function RelatorioVendedoresPage({
     number
   >();
 
-  if (userIds.length > 0) {
+  if (
+    userIds.length > 0 &&
+    !selectedCompanyId
+  ) {
     const { data: goals } =
       await adminDb
         .from("seller_goals")
@@ -271,6 +323,73 @@ export default async function RelatorioVendedoresPage({
         0) + record.amount
     );
   }
+
+  /*
+   * =====================================================
+   * VENDIDO NO PERÍODO, POR EMPRESA E TIPO DE VENDA
+   * =====================================================
+   */
+
+  const soldByUserCompany = new Map<
+    string,
+    number
+  >();
+
+  const soldByCompanyKind = new Map<
+    string,
+    number
+  >();
+
+  for (const record of records) {
+    if (
+      selectedMonth !== null &&
+      record.month !== selectedMonth
+    ) {
+      continue;
+    }
+
+    const userKey = `${record.userId}:${record.companyId}`;
+    const kindKey = `${record.companyId}:${record.kind}`;
+
+    soldByUserCompany.set(
+      userKey,
+      (soldByUserCompany.get(
+        userKey
+      ) ?? 0) + record.amount
+    );
+
+    soldByCompanyKind.set(
+      kindKey,
+      (soldByCompanyKind.get(
+        kindKey
+      ) ?? 0) + record.amount
+    );
+  }
+
+  const companyRows = companies.map(
+    (company) => {
+      const kinds = SALE_KINDS.map(
+        (kind) =>
+          roundMoney(
+            soldByCompanyKind.get(
+              `${company.id}:${kind.id}`
+            ) ?? 0
+          )
+      );
+
+      return {
+        company,
+        kinds,
+        total: roundMoney(
+          kinds.reduce(
+            (total, value) =>
+              total + value,
+            0
+          )
+        ),
+      };
+    }
+  );
 
   /*
    * =====================================================
@@ -359,12 +478,32 @@ export default async function RelatorioVendedoresPage({
         name:
           seller.profile?.name ??
           "Vendedor",
-        companies:
-          seller.companies,
+        companies: companies
+          .map((company) => ({
+            ...company,
+            registered:
+              seller.companies.some(
+                (item) =>
+                  item.id === company.id
+              ),
+            sold: roundMoney(
+              soldByUserCompany.get(
+                `${seller.userId}:${company.id}`
+              ) ?? 0
+            ),
+          }))
+          .filter(
+            (company) =>
+              company.registered ||
+              company.sold > 0
+          ),
         goal,
         sold,
       };
     })
+    .filter(
+      (row) => row.companies.length > 0
+    )
     .sort(
       (a, b) => b.sold - a.sold
     );
@@ -465,7 +604,9 @@ export default async function RelatorioVendedoresPage({
               </h1>
 
               <p className="mt-1 text-sm text-slate-500">
-                Meta única mensal x vendido (soma das empresas), mês a mês.
+                {selectedCompanyId
+                  ? `Vendido por vendedor na empresa ${companies[0]?.name ?? "selecionada"}, mês a mês.`
+                  : "Vendido por vendedor em cada empresa, comparado à meta única mensal."}
               </p>
             </div>
           </div>
@@ -536,7 +677,11 @@ export default async function RelatorioVendedoresPage({
             value={formatCurrency(
               totalGoal
             )}
-            description="Soma das metas dos vendedores"
+            description={
+              selectedCompanyId
+                ? "A meta é única: escolha Todas as empresas para comparar"
+                : "Soma das metas dos vendedores"
+            }
           />
 
           <MetricCard
@@ -545,7 +690,7 @@ export default async function RelatorioVendedoresPage({
             value={formatCurrency(
               totalSold
             )}
-            description="Vendas de edição + contratos atribuídos"
+            description="Vendas de edição, assinaturas (novas e renovadas) e contratos"
             tone={
               totalPercent === null
                 ? "default"
@@ -584,6 +729,106 @@ export default async function RelatorioVendedoresPage({
           />
         </div>
 
+        {/* POR EMPRESA */}
+
+        <div className="mt-6 overflow-hidden rounded-2xl border border-slate-200 bg-white">
+          <div className="px-6 py-5">
+            <h2 className="font-semibold text-slate-900">
+              Vendido por empresa
+            </h2>
+
+            <p className="mt-1 text-sm text-slate-500">
+              Contrato conta mês a mês, conforme as parcelas. Assinatura conta inteira no mês em que foi vendida ou renovada.
+            </p>
+          </div>
+
+          <div className="overflow-x-auto border-t border-slate-100">
+            <table className="w-full min-w-[640px] text-sm">
+              <thead className="bg-slate-50 text-xs font-medium uppercase tracking-wide text-slate-400">
+                <tr>
+                  <th className="px-6 py-3 text-left font-medium">
+                    Empresa
+                  </th>
+
+                  {SALE_KINDS.map(
+                    (kind) => (
+                      <th
+                        key={kind.id}
+                        className="px-6 py-3 text-right font-medium"
+                      >
+                        {kind.label}
+                      </th>
+                    )
+                  )}
+
+                  <th className="px-6 py-3 text-right font-medium">
+                    Total
+                  </th>
+                </tr>
+              </thead>
+
+              <tbody className="divide-y divide-slate-100 tabular-nums">
+                {companyRows.map(
+                  (row) => (
+                    <tr
+                      key={
+                        row.company.id
+                      }
+                    >
+                      <td className="px-6 py-4">
+                        <span className="inline-flex items-center gap-2 font-medium text-slate-900">
+                          <CompanyDot
+                            color={
+                              row.company
+                                .color
+                            }
+                          />
+                          {
+                            row.company
+                              .name
+                          }
+                        </span>
+                      </td>
+
+                      {row.kinds.map(
+                        (
+                          value,
+                          index
+                        ) => (
+                          <td
+                            key={
+                              SALE_KINDS[
+                                index
+                              ].id
+                            }
+                            className={`px-6 py-4 text-right ${
+                              value > 0
+                                ? "text-slate-700"
+                                : "text-slate-300"
+                            }`}
+                          >
+                            {value > 0
+                              ? formatCurrency(
+                                  value
+                                )
+                              : "—"}
+                          </td>
+                        )
+                      )}
+
+                      <td className="px-6 py-4 text-right font-semibold text-slate-900">
+                        {formatCurrency(
+                          row.total
+                        )}
+                      </td>
+                    </tr>
+                  )
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
         {/* GRÁFICO MENSAL */}
 
         <div className="mt-6 rounded-2xl border border-slate-200 bg-white p-6">
@@ -604,15 +849,24 @@ export default async function RelatorioVendedoresPage({
                 label="Meta"
               />
 
-              <LegendItem
-                swatchClass="bg-[#15704f]"
-                label="Vendido (meta atingida)"
-              />
+              {totalGoal > 0 ? (
+                <>
+                  <LegendItem
+                    swatchClass="bg-[#15704f]"
+                    label="Vendido (meta atingida)"
+                  />
 
-              <LegendItem
-                swatchClass="bg-amber-500"
-                label="Vendido (abaixo da meta)"
-              />
+                  <LegendItem
+                    swatchClass="bg-amber-500"
+                    label="Vendido (abaixo da meta)"
+                  />
+                </>
+              ) : (
+                <LegendItem
+                  swatchClass="bg-[#15704f]/60"
+                  label="Vendido"
+                />
+              )}
             </div>
           </div>
 
@@ -634,7 +888,7 @@ export default async function RelatorioVendedoresPage({
 
               const soldColor =
                 month.goal <= 0
-                  ? "bg-slate-300"
+                  ? "bg-[#15704f]/60"
                   : month.sold >=
                       month.goal
                     ? "bg-[#15704f]"
@@ -772,7 +1026,9 @@ export default async function RelatorioVendedoresPage({
           </h2>
 
           <p className="mt-1 text-sm text-slate-500">
-            Compare a meta e o vendido de cada vendedor no período.
+            {selectedCompanyId
+              ? "Quanto cada vendedor vendeu no período."
+              : "Quanto cada vendedor vendeu em cada empresa no período, comparado à meta dele."}
           </p>
 
           <div className="mt-5 space-y-4">
@@ -783,21 +1039,6 @@ export default async function RelatorioVendedoresPage({
                       bySellerMaxScale) *
                     100
                   : 0;
-
-              const soldWidth =
-                bySellerMaxScale > 0
-                  ? (row.sold /
-                      bySellerMaxScale) *
-                    100
-                  : 0;
-
-              const barColor =
-                row.goal <= 0
-                  ? "bg-slate-300"
-                  : row.sold >=
-                      row.goal
-                    ? "bg-[#15704f]"
-                    : "bg-amber-500";
 
               const percent =
                 row.goal > 0
@@ -825,32 +1066,38 @@ export default async function RelatorioVendedoresPage({
                             key={
                               company.id
                             }
-                            className="inline-flex items-center gap-1 rounded-full bg-white px-2 py-0.5 text-[11px] text-slate-500"
+                            className={`inline-flex items-center gap-1.5 rounded-full bg-white px-2.5 py-1 text-xs ${
+                              company.sold > 0
+                                ? "text-slate-600"
+                                : "text-slate-400"
+                            }`}
                           >
-                            <span
-                              className="h-1.5 w-1.5 rounded-full"
-                              style={{
-                                backgroundColor:
-                                  company.color ??
-                                  "#94a3b8",
-                              }}
+                            <CompanyDot
+                              color={
+                                company.color
+                              }
                             />
                             {
                               company.name
                             }
+                            <strong className="font-semibold tabular-nums">
+                              {formatCurrency(
+                                company.sold
+                              )}
+                            </strong>
                           </span>
                         )
                       )}
                     </div>
 
-                    <span className="text-xs text-slate-500">
-                      {formatCurrency(
-                        row.sold
-                      )}
-                      {" / "}
-                      {formatCurrency(
-                        row.goal
-                      )}
+                    <span className="text-sm text-slate-500">
+                      <strong className="font-semibold text-slate-900">
+                        {formatCurrency(
+                          row.sold
+                        )}
+                      </strong>
+                      {row.goal > 0 &&
+                        ` / ${formatCurrency(row.goal)}`}
                       {percent !==
                         null && (
                         <span
@@ -877,12 +1124,24 @@ export default async function RelatorioVendedoresPage({
                       }}
                     />
 
-                    <div
-                      className={`absolute inset-y-0 left-0 rounded-full ${barColor}`}
-                      style={{
-                        width: `${soldWidth}%`,
-                      }}
-                    />
+                    <div className="absolute inset-0 flex">
+                      {row.companies.map(
+                        (company) => (
+                          <div
+                            key={
+                              company.id
+                            }
+                            title={`${company.name}: ${formatCurrency(company.sold)}`}
+                            style={{
+                              width: `${(company.sold / bySellerMaxScale) * 100}%`,
+                              backgroundColor:
+                                company.color ??
+                                "#94a3b8",
+                            }}
+                          />
+                        )
+                      )}
+                    </div>
                   </div>
                 </div>
               );
@@ -897,6 +1156,22 @@ export default async function RelatorioVendedoresPage({
         </div>
       </div>
     </main>
+  );
+}
+
+function CompanyDot({
+  color,
+}: {
+  color: string | null;
+}) {
+  return (
+    <span
+      className="h-2 w-2 shrink-0 rounded-full"
+      style={{
+        backgroundColor:
+          color ?? "#94a3b8",
+      }}
+    />
   );
 }
 
